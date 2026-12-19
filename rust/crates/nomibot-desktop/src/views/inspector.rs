@@ -1,5 +1,4 @@
 use gpui::{div, prelude::*, px, relative, AnyElement, ClipboardItem, Context, FontWeight};
-use gpui_component::scroll::ScrollableElement;
 use gpui_component::IconName;
 
 use crate::ds::blocks::nv_agent_shape;
@@ -7,7 +6,7 @@ use crate::ds::primitives::{
     nv_badge, nv_button, nv_card, NvBadgeTone, NvButtonSize, NvButtonVariant, NvCardElevation,
     NvCardPadding,
 };
-use crate::ds::shells::nv_top_bar;
+use crate::ds::shells::{nv_scroll_y_stretch, nv_top_bar};
 use crate::ds::tokens::{permission_label, phase_label, runtime_label, NomiTokens, TEXT_META};
 use crate::NomiBotApp;
 
@@ -44,7 +43,13 @@ impl NomiBotApp {
             &t,
         );
 
-        let mut body = div().p(px(16.0)).flex().flex_col().gap(px(16.0));
+        let mut body = div()
+            .w_full()
+            .flex_shrink_0()
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(16.0));
         if let Some(a) = agent {
             let rt = runtime_label(a.agent.runtime_kind, a.agent.acp_flavor);
             let perm = permission_label(a.agent.permission_level);
@@ -134,7 +139,11 @@ impl NomiBotApp {
             .flex()
             .flex_col()
             .child(topbar)
-            .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(body))
+            .child(nv_scroll_y_stretch(
+                "insp-scroll",
+                &self.inspector_scroll,
+                body,
+            ))
             .child(
                 div()
                     .px(px(14.0))

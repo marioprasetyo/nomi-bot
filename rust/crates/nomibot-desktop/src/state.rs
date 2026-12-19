@@ -8,12 +8,36 @@ use std::sync::Arc;
 use tokio::runtime::Runtime;
 use tokio::sync::broadcast;
 
+use crate::ds::blocks::{
+    ArtifactViewTab, ConsoleLevel, ConsoleLineView, FileChipStatus, PlanRunState,
+};
 use crate::ds::shapes::{resolve_agent_look, AgentShapeName, AgentTone};
 use crate::ds::tokens::CrewId;
+
+pub const CHAT_PAGE_SIZE: usize = 20;
+pub const SHOWCASE_PAGE_SIZE: usize = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DsGalleryTab {
+    Overview,
+    Chat,
+    CodeDiff,
+    Actions,
+    Media,
+}
+
+#[derive(Debug, Clone)]
+pub struct ComposerAttachment {
+    pub id: String,
+    pub name: String,
+    pub detail: String,
+    pub status: FileChipStatus,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavPage {
     Home,
+    ShowcaseSession,
     Chats,
     Channels,
     Scout,
@@ -92,6 +116,35 @@ pub struct DesktopAppState {
     pub toast_message: Option<String>,
     pub sidebar_search: String,
     pub expanded_reasoning: HashSet<String>,
+    pub collapsed_files: HashSet<String>,
+    pub expanded_shell_outputs: HashSet<String>,
+    pub artifact_tabs: HashMap<String, ArtifactViewTab>,
+    pub message_feedback: HashMap<String, bool>,
+    pub composer_attachments: Vec<ComposerAttachment>,
+    pub console_open: bool,
+    pub console_logs: Vec<ConsoleLineView>,
+
+    pub ds_tab: DsGalleryTab,
+    pub demo_thinking_open: bool,
+    pub demo_console_open: bool,
+    pub demo_artifact_tab: ArtifactViewTab,
+    pub demo_approval_state: ApprovalStatus,
+    pub demo_selection_checked: Vec<bool>,
+    pub demo_selection_confirmed: bool,
+    pub demo_decision_pick: Option<usize>,
+    pub demo_clarify_pick: Option<String>,
+    pub demo_reminder_done: bool,
+    pub demo_plan_state: PlanRunState,
+    pub demo_voice_playing: bool,
+    pub demo_voice_transcript_open: bool,
+    pub demo_citations_open: bool,
+    pub demo_memory_open: bool,
+    pub demo_memory_undone: bool,
+    pub showcase_extra_messages: Vec<(String, Vec<String>)>,
+    pub showcase_visible_turns: usize,
+    pub chat_page_limit: usize,
+    pub chat_has_more: bool,
+
     pub last_mcp_grant_token: Option<String>,
     pub event_rx: broadcast::Receiver<DomainEventEnvelope>,
     pub live_rx: broadcast::Receiver<LiveNotification>,
@@ -132,12 +185,13 @@ impl DesktopAppState {
 
         let event_rx = engine.subscribe_events_rx();
         let live_rx = engine.subscribe_live_rx();
+        let gw_display = gateway_addr.clone();
 
         let mut app = Self {
             runtime,
             engine,
             gateway_addr,
-            active_page: NavPage::Home,
+            active_page: NavPage::ShowcaseSession,
             rail_open: true,
             rail_tab: RailTab::Crew,
             crew_filter: CrewFilter::All,
@@ -168,6 +222,54 @@ impl DesktopAppState {
             toast_message: None,
             sidebar_search: String::new(),
             expanded_reasoning: HashSet::new(),
+            collapsed_files: HashSet::new(),
+            expanded_shell_outputs: HashSet::new(),
+            artifact_tabs: HashMap::new(),
+            message_feedback: HashMap::new(),
+            composer_attachments: Vec::new(),
+            console_open: false,
+            console_logs: vec![
+                ConsoleLineView {
+                    time: "boot".into(),
+                    level: ConsoleLevel::Info,
+                    text: "Starting local NomiBot engine & embedded host gateway…".into(),
+                },
+                ConsoleLineView {
+                    time: "test".into(),
+                    level: ConsoleLevel::Ok,
+                    text: "13 passed; 0 failed; clippy 0 warnings".into(),
+                },
+                ConsoleLineView {
+                    time: "info".into(),
+                    level: ConsoleLevel::Info,
+                    text: "large-video.mov skipped during text extraction".into(),
+                },
+                ConsoleLineView {
+                    time: "ready".into(),
+                    level: ConsoleLevel::Ok,
+                    text: format!("Host gateway listening on http://{gw_display}"),
+                },
+            ],
+            ds_tab: DsGalleryTab::Overview,
+            demo_thinking_open: true,
+            demo_console_open: false,
+            demo_artifact_tab: ArtifactViewTab::Preview,
+            demo_approval_state: ApprovalStatus::Pending,
+            demo_selection_checked: vec![true, false, true],
+            demo_selection_confirmed: false,
+            demo_decision_pick: Some(0),
+            demo_clarify_pick: Some("PDF summary".into()),
+            demo_reminder_done: false,
+            demo_plan_state: PlanRunState::Proposed,
+            demo_voice_playing: false,
+            demo_voice_transcript_open: true,
+            demo_citations_open: true,
+            demo_memory_open: true,
+            demo_memory_undone: false,
+            showcase_extra_messages: Vec::new(),
+            showcase_visible_turns: SHOWCASE_PAGE_SIZE,
+            chat_page_limit: CHAT_PAGE_SIZE,
+            chat_has_more: false,
             last_mcp_grant_token: None,
             event_rx,
             live_rx,
@@ -243,6 +345,7 @@ impl DesktopAppState {
             }
         }
         let conv_id = self.active_conversation_id();
+        let fetch_limit = (self.chat_page_limit + 1) as u32;
         if let Ok(r) = self.engine.query_snapshot(SnapshotQuery::Conversation {
             conversation_id: conv_id,
             thread_id: if self.active_page == NavPage::Channels {
@@ -250,9 +353,16 @@ impl DesktopAppState {
             } else {
                 self.selected_thread_id.clone()
             },
-            limit: Some(120),
+            limit: Some(fetch_limit),
         }) {
-            if let SnapshotData::Conversation(c) = r.data {
+            if let SnapshotData::Conversation(mut c) = r.data {
+                if c.messages.len() > self.chat_page_limit {
+                    self.chat_has_more = true;
+                    let excess = c.messages.len() - self.chat_page_limit;
+                    c.messages.drain(0..excess);
+                } else {
+                    self.chat_has_more = false;
+                }
                 self.conversation = Some(c);
             }
         }
@@ -300,11 +410,106 @@ impl DesktopAppState {
         let eng = self.engine.clone();
         let res = self.runtime.block_on(async move { eng.dispatch_command(env).await });
         match &res {
-            Ok(_) => self.status_banner = None,
-            Err(e) => self.status_banner = Some(e.user_message().to_owned()),
+            Ok(_) => {
+                self.status_banner = None;
+                self.push_console(ConsoleLevel::Ok, "Command completed.");
+            }
+            Err(e) => {
+                let msg = e.user_message().to_owned();
+                self.status_banner = Some(msg.clone());
+                self.push_console(ConsoleLevel::Err, msg);
+            }
         }
         self.refresh_all();
         res
+    }
+
+    pub fn push_console(&mut self, level: ConsoleLevel, text: impl Into<String>) {
+        let idx = self.console_logs.len() + 1;
+        self.console_logs.push(ConsoleLineView {
+            time: format!("#{idx:02}"),
+            level,
+            text: text.into(),
+        });
+        if self.console_logs.len() > 80 {
+            let drain = self.console_logs.len() - 80;
+            self.console_logs.drain(0..drain);
+        }
+    }
+
+    pub fn add_sample_attachment(&mut self) {
+        let idx = self.composer_attachments.len() + 1;
+        let samples = [
+            ("notes-summary.md", "14 KB · Ready", FileChipStatus::Ready),
+            ("receipt-scan.pdf", "420 KB · Ready", FileChipStatus::Ready),
+            ("config.json", "2 KB · Ready", FileChipStatus::Ready),
+        ];
+        let (name, detail, status) = samples[(idx - 1) % samples.len()];
+        self.composer_attachments.push(ComposerAttachment {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: name.to_owned(),
+            detail: detail.to_owned(),
+            status,
+        });
+    }
+
+    pub fn remove_attachment(&mut self, id: &str) {
+        self.composer_attachments.retain(|a| a.id != id);
+    }
+
+    pub fn toggle_shell_output(&mut self, key: String) {
+        if !self.expanded_shell_outputs.remove(&key) {
+            self.expanded_shell_outputs.insert(key);
+        }
+    }
+
+    pub fn toggle_diff_file(&mut self, key: String) {
+        if !self.collapsed_files.remove(&key) {
+            self.collapsed_files.insert(key);
+        }
+    }
+
+    pub fn set_message_feedback(&mut self, msg_id: String, up: bool) {
+        if self.message_feedback.get(&msg_id).copied() == Some(up) {
+            self.message_feedback.remove(&msg_id);
+        } else {
+            self.message_feedback.insert(msg_id, up);
+        }
+    }
+
+    pub fn toggle_console(&mut self) {
+        toggle_exclusive_panel(&mut self.console_open, &mut self.inspector_open);
+    }
+
+    pub fn toggle_inspector(&mut self) {
+        toggle_exclusive_panel(&mut self.inspector_open, &mut self.console_open);
+    }
+
+    pub fn clear_console(&mut self) {
+        self.console_logs.clear();
+    }
+
+    pub fn load_more_chat_messages(&mut self) {
+        self.chat_page_limit += CHAT_PAGE_SIZE;
+        self.refresh_all();
+    }
+
+    pub fn reset_chat_pagination(&mut self) {
+        self.chat_page_limit = CHAT_PAGE_SIZE;
+        self.chat_has_more = false;
+    }
+
+    pub fn showcase_total_turns(&self) -> usize {
+        5 + self.showcase_extra_messages.len()
+    }
+
+    pub fn load_more_showcase_turns(&mut self) {
+        self.showcase_visible_turns =
+            advance_page_window(self.showcase_visible_turns, SHOWCASE_PAGE_SIZE, self.showcase_total_turns());
+    }
+
+    pub fn show_all_showcase_turns(&mut self) {
+        self.showcase_visible_turns = self.showcase_total_turns();
     }
 
     pub fn send_chat_message(&mut self, text: String) {
@@ -328,10 +533,21 @@ impl DesktopAppState {
                 thread_id: self.selected_thread_id.clone(),
             }
         };
+        let attachments: Vec<AttachmentRef> = self
+            .composer_attachments
+            .drain(..)
+            .map(|a| AttachmentRef {
+                id: a.id,
+                name: a.name,
+                mime_type: "application/octet-stream".into(),
+                path: None,
+                size_bytes: 0,
+            })
+            .collect();
         let _ = self.dispatch(Command::SendMessage {
             target,
             text: trimmed.to_owned(),
-            attachments: vec![],
+            attachments,
             skill_tags: extract_skill_tags(trimmed),
             context_refs: vec![],
         });
@@ -609,5 +825,48 @@ impl DesktopAppState {
         self.selected_agent()
             .map(|a| resolve_agent_look(&a.agent.id, &a.agent.avatar_seed))
             .unwrap_or((AgentShapeName::Cookie9, AgentTone::Glow))
+    }
+}
+
+fn toggle_exclusive_panel(target: &mut bool, other: &mut bool) {
+    let next = !*target;
+    *target = next;
+    if next {
+        *other = false;
+    }
+}
+
+fn advance_page_window(current: usize, page_size: usize, total: usize) -> usize {
+    current.saturating_add(page_size).min(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn right_side_panels_are_mutually_exclusive_and_toggle_closed() {
+        let mut console_open = false;
+        let mut inspector_open = false;
+
+        toggle_exclusive_panel(&mut console_open, &mut inspector_open);
+        assert!(console_open);
+        assert!(!inspector_open);
+
+        toggle_exclusive_panel(&mut inspector_open, &mut console_open);
+        assert!(!console_open);
+        assert!(inspector_open);
+
+        toggle_exclusive_panel(&mut inspector_open, &mut console_open);
+        assert!(!console_open);
+        assert!(!inspector_open);
+    }
+
+    #[test]
+    fn pagination_window_advances_and_clamps_to_total() {
+        assert_eq!(advance_page_window(2, 2, 5), 4);
+        assert_eq!(advance_page_window(4, 2, 5), 5);
+        assert_eq!(advance_page_window(5, 2, 5), 5);
+        assert_eq!(advance_page_window(20, 20, 35), 35);
     }
 }

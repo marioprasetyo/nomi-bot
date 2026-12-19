@@ -1,4 +1,5 @@
 use gpui::{div, prelude::*, px, relative, AnyElement, Div, FontWeight, SharedString};
+use gpui_component::{Icon, IconName};
 
 use crate::ds::blocks::mascot::nv_mascot;
 use crate::ds::primitives::badge::{nv_badge, NvBadgeTone};
@@ -13,6 +14,7 @@ pub fn nv_approval_card(
     status_label: impl Into<SharedString>,
     status_tone: NvBadgeTone,
     fields: &[(String, String)],
+    remembered: bool,
     footer: Option<AnyElement>,
     t: &NomiTokens,
 ) -> Div {
@@ -96,7 +98,7 @@ pub fn nv_approval_card(
         card = card.child(dl);
     }
 
-    if let Some(f) = footer {
+    if footer.is_some() || remembered {
         card = card.child(
             div()
                 .px(px(16.0))
@@ -106,9 +108,27 @@ pub fn nv_approval_card(
                 .border_color(t.border)
                 .flex()
                 .items_center()
-                .justify_end()
+                .justify_between()
                 .gap(px(8.0))
-                .child(f),
+                .child(
+                    div().when(remembered, |d| {
+                        d.flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(
+                                Icon::new(IconName::CircleCheck)
+                                    .size(px(12.0))
+                                    .text_color(t.accent_text),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(t.text_3)
+                                    .child("Saved for next time"),
+                            )
+                    }),
+                )
+                .child(div().flex().items_center().gap(px(8.0)).when_some(footer, |d, f| d.child(f))),
         );
     }
     card

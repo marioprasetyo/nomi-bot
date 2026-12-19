@@ -6,8 +6,9 @@ use ds::assets::NomiAssets;
 use ds::shells::nv_app_shell;
 use ds::tokens::{apply_nomi_theme, NomiTokens};
 use gpui::{
-    div, prelude::*, px, size, App, Application, Bounds, Context, Entity, IntoElement, Render,
-    Subscription, Window, WindowBounds, WindowOptions,
+    div, prelude::*, px, size, App, Application, Bounds, Context, Entity, IntoElement,
+    ListAlignment, ListState, Render, ScrollHandle, Subscription, Window, WindowBounds,
+    WindowOptions,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Root, TitleBar};
@@ -23,6 +24,12 @@ pub struct NomiBotApp {
     pub tool_name_input: Entity<InputState>,
     pub tool_url_input: Entity<InputState>,
     pub memory_input: Entity<InputState>,
+    pub showcase_list: ListState,
+    pub chat_list: ListState,
+    pub last_chat_key: String,
+    pub ds_scroll: ScrollHandle,
+    pub console_scroll: ScrollHandle,
+    pub inspector_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -115,6 +122,12 @@ impl NomiBotApp {
             tool_name_input,
             tool_url_input,
             memory_input,
+            showcase_list: ListState::new(0, ListAlignment::Top, px(220.0)),
+            chat_list: ListState::new(0, ListAlignment::Bottom, px(220.0)),
+            last_chat_key: String::new(),
+            ds_scroll: ScrollHandle::new(),
+            console_scroll: ScrollHandle::new(),
+            inspector_scroll: ScrollHandle::new(),
             _subscriptions: vec![sub_composer, sub_search, sub_cmd, sub_memory, sub_new_crew],
         }
     }
@@ -126,7 +139,24 @@ impl NomiBotApp {
         }
         self.composer
             .update(cx, |s, cx| s.set_value("", window, cx));
-        self.state.send_chat_message(text);
+        if self.state.active_page == NavPage::ShowcaseSession {
+            let atts: Vec<String> = self
+                .state
+                .composer_attachments
+                .drain(..)
+                .map(|a| a.name)
+                .collect();
+            self.state
+                .showcase_extra_messages
+                .push((text.trim().to_owned(), atts));
+            self.state.show_all_showcase_turns();
+            let total = self.state.showcase_total_turns();
+            self.showcase_list.reset(total);
+            self.showcase_list
+                .scroll_to_reveal_item(total.saturating_sub(1));
+        } else {
+            self.state.send_chat_message(text);
+        }
         cx.notify();
     }
 
@@ -169,6 +199,7 @@ impl Render for NomiBotApp {
         let t = NomiTokens::for_mode(self.state.dark_mode);
         let stage = match self.state.active_page {
             NavPage::Home => self.render_home_stage(cx).into_any_element(),
+            NavPage::ShowcaseSession => self.render_showcase_session(cx).into_any_element(),
             NavPage::Chats | NavPage::Channels => {
                 self.render_chat_stage(window, cx).into_any_element()
             }
@@ -180,10 +211,13 @@ impl Render for NomiBotApp {
         };
 
         let rail = self.state.rail_open.then(|| self.render_rail(cx));
-        let inspector = self
-            .state
-            .inspector_open
-            .then(|| self.render_inspector(cx));
+        let right_panel = if self.state.console_open {
+            Some(self.render_console_panel(cx))
+        } else if self.state.inspector_open {
+            Some(self.render_inspector(cx))
+        } else {
+            None
+        };
 
         let mut root = div()
             .relative()
@@ -196,7 +230,7 @@ impl Render for NomiBotApp {
                 self.render_spine(cx),
                 rail,
                 stage,
-                inspector,
+                right_panel,
                 &t,
             ));
 

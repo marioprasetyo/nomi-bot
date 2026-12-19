@@ -14,6 +14,7 @@ pub enum NvRunStateKind {
 pub fn nv_summary_divider(label: impl Into<SharedString>, t: &NomiTokens) -> Div {
     div()
         .w_full()
+        .flex_shrink_0()
         .flex()
         .items_center()
         .gap(px(12.0))
@@ -50,6 +51,7 @@ pub fn nv_run_state_banner(
 
     div()
         .w_full()
+        .flex_shrink_0()
         .px(px(14.0))
         .py(px(12.0))
         .rounded(px(R_LG))

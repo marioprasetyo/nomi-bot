@@ -1,5 +1,6 @@
 pub mod chat;
 pub mod chrome;
+pub mod console_panel;
 pub mod ds_gallery;
 pub mod home;
 pub mod host;
@@ -7,4 +8,5 @@ pub mod inspector;
 pub mod overlays;
 pub mod plugins;
 pub mod scout;
+pub mod showcase_session;
 pub mod workflows;

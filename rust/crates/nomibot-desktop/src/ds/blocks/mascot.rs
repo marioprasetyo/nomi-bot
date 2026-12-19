@@ -4,8 +4,8 @@ use gpui::{
 };
 
 use crate::ds::shapes::{
-    crew_look, polar_points, AgentShapeName, AgentTone, DOT_EYE_RADIUS, EYE_Y, FACE_COLOR_HEX,
-    LEFT_EYE_X, LIVE_EYE_H, LIVE_EYE_W, RIGHT_EYE_X, SHAPE_VIEW,
+    cached_polar_points, crew_look, AgentShapeName, AgentTone, DOT_EYE_RADIUS, EYE_Y,
+    FACE_COLOR_HEX, LEFT_EYE_X, LIVE_EYE_H, LIVE_EYE_W, RIGHT_EYE_X, SHAPE_VIEW,
 };
 use crate::ds::tokens::CrewId;
 
@@ -15,9 +15,16 @@ pub fn nv_agent_shape(
     size_px: f32,
     face: bool,
 ) -> Div {
-    let raw_points = polar_points(shape);
+    let raw_points = cached_polar_points(shape);
     let paint_bg = tone.gradient_background();
     let use_pill_eyes = size_px >= 20.0;
+    let step = if size_px <= 24.0 {
+        3
+    } else if size_px <= 40.0 {
+        2
+    } else {
+        1
+    };
 
     div()
         .w(px(size_px))
@@ -27,9 +34,13 @@ pub fn nv_agent_shape(
             canvas(
                 |_, _, _| {},
                 move |bounds: Bounds<Pixels>, _, window, _| {
+                    if !bounds.intersects(&window.content_mask().bounds) {
+                        return;
+                    }
                     let scale = bounds.size.width / px(SHAPE_VIEW);
                     let pts: Vec<Point<Pixels>> = raw_points
                         .iter()
+                        .step_by(step)
                         .map(|(x, y)| {
                             point(bounds.origin.x + px(*x * scale), bounds.origin.y + px(*y * scale))
                         })

@@ -104,7 +104,7 @@ impl NomiBotApp {
         let (tb_left, tb_right) = self.render_composer_toolbars("Ask Nomi", cx);
         let composer = nv_prompt_composer(
             !self.state.streaming_draft.is_empty(),
-            None,
+            self.render_attachments_strip(cx),
             Input::new(&self.composer).appearance(false).into_any_element(),
             tb_left,
             tb_right,

@@ -1,5 +1,6 @@
 use gpui::{linear_color_stop, linear_gradient, rgb, Background, Hsla};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+use std::sync::OnceLock;
 
 use crate::ds::tokens::CrewId;
 
@@ -96,6 +97,26 @@ impl AgentShapeName {
 
     pub fn parse(slug: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|s| s.slug() == slug)
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Cookie9 => 0,
+            Self::Sunny8 => 1,
+            Self::Cookie6 => 2,
+            Self::Clover4 => 3,
+            Self::Flower5 => 4,
+            Self::Circle => 5,
+            Self::Sunny12 => 6,
+            Self::Clover3 => 7,
+            Self::Puffy7 => 8,
+            Self::Burst16 => 9,
+            Self::Wave10 => 10,
+            Self::SoftSquare => 11,
+            Self::SoftTriangle => 12,
+            Self::Pentagon => 13,
+            Self::Pill => 14,
+        }
     }
 
     pub fn polar_spec(self) -> (f32, f32, f32) {
@@ -316,6 +337,12 @@ pub fn polar_points(shape: AgentShapeName) -> Vec<(f32, f32)> {
     points
 }
 
+pub fn cached_polar_points(shape: AgentShapeName) -> &'static [(f32, f32)] {
+    static CACHE: OnceLock<[Vec<(f32, f32)>; 15]> = OnceLock::new();
+    let table = CACHE.get_or_init(|| std::array::from_fn(|i| polar_points(AgentShapeName::ALL[i])));
+    table[shape.index()].as_slice()
+}
+
 pub fn resolve_agent_look(id: &str, seed: &str) -> (AgentShapeName, AgentTone) {
     if let Some((s, t)) = seed.split_once(':') {
         if let (Some(shape), Some(tone)) = (AgentShapeName::parse(s), AgentTone::parse(t)) {
@@ -388,5 +415,13 @@ mod tests {
             resolve_agent_look("atlas", "atlas"),
             (AgentShapeName::Cookie9, AgentTone::Glow)
         );
+    }
+
+    #[test]
+    fn cached_polar_points_match_fresh_computation_for_all_shapes() {
+        for (idx, shape) in AgentShapeName::ALL.iter().enumerate() {
+            assert_eq!(shape.index(), idx);
+            assert_eq!(cached_polar_points(*shape), polar_points(*shape).as_slice());
+        }
     }
 }

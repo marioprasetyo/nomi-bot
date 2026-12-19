@@ -34,6 +34,7 @@ pub fn nv_card(
     };
 
     let mut d = div()
+        .flex_shrink_0()
         .rounded(px(R_LG))
         .bg(bg)
         .border_1()
