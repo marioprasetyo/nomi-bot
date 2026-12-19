@@ -1,3 +1,4 @@
+use nomibot_agent::{detect_cli_subscriptions, subscription_specs, CliSubscriptionStatus};
 use nomibot_core::*;
 use nomibot_engine::{EngineConfig, EngineGatewayAdapter, NomiBotEngine};
 use nomibot_host_gateway::{build_gateway_router, GatewayState};
@@ -102,8 +103,11 @@ pub struct DesktopAppState {
     pub command_query: String,
     pub new_crew_dialog_open: bool,
     pub new_crew_runtime: AgentRuntimeKind,
+    pub new_crew_acp_flavor: AcpFlavor,
     pub new_crew_shape: AgentShapeName,
     pub new_crew_tone: AgentTone,
+    pub cli_subscriptions: Vec<CliSubscriptionStatus>,
+    pub selected_provider_preset: ProviderKind,
 
     pub selected_agent_id: String,
     pub selected_channel_id: Option<String>,
@@ -228,8 +232,11 @@ impl DesktopAppState {
             command_query: String::new(),
             new_crew_dialog_open: false,
             new_crew_runtime: AgentRuntimeKind::Native,
+            new_crew_acp_flavor: AcpFlavor::ClaudeCode,
             new_crew_shape: AgentShapeName::Cookie6,
             new_crew_tone: AgentTone::Tide,
+            cli_subscriptions: detect_cli_subscriptions(),
+            selected_provider_preset: ProviderKind::Anthropic,
             selected_agent_id: "atlas".into(),
             selected_channel_id: Some("launch-room".into()),
             selected_thread_id: None,
@@ -612,22 +619,36 @@ impl DesktopAppState {
         name: &str,
         title: &str,
         runtime_kind: AgentRuntimeKind,
+        acp_flavor: AcpFlavor,
         shape: AgentShapeName,
         tone: AgentTone,
     ) {
         let clean_name = if name.trim().is_empty() {
-            shape.label().to_owned()
+            if runtime_kind == AgentRuntimeKind::AcpCli {
+                subscription_crew_defaults(acp_flavor).0.to_owned()
+            } else {
+                shape.label().to_owned()
+            }
         } else {
             name.trim().to_owned()
         };
         let clean_title = if title.trim().is_empty() {
             if runtime_kind == AgentRuntimeKind::AcpCli {
-                "External ACP CLI".to_owned()
+                subscription_crew_defaults(acp_flavor).1.to_owned()
             } else {
                 "Custom Specialist".to_owned()
             }
         } else {
             title.trim().to_owned()
+        };
+        let default_model = if runtime_kind == AgentRuntimeKind::AcpCli {
+            subscription_specs()
+                .iter()
+                .find(|s| s.flavor == acp_flavor)
+                .map(|s| s.default_model.to_owned())
+                .unwrap_or_else(|| "default".into())
+        } else {
+            "llama3.2".into()
         };
         let avatar_seed = format!("{}:{}", shape.slug(), tone.slug());
         if let Ok(out) = self.dispatch(Command::CreateAgent {
@@ -642,11 +663,10 @@ impl DesktopAppState {
                 base_soul_id: None,
                 workspace_dir: None,
                 runtime_kind,
-                acp_flavor: (runtime_kind == AgentRuntimeKind::AcpCli)
-                    .then_some(AcpFlavor::ClaudeCode),
+                acp_flavor: (runtime_kind == AgentRuntimeKind::AcpCli).then_some(acp_flavor),
                 acp_command: None,
                 provider_id: Some("ollama".into()),
-                model_id: Some("llama3.2".into()),
+                model_id: Some(default_model),
                 permission_level: PermissionLevel::Confined,
                 uses_memory: true,
                 enabled_tools: vec![],
@@ -657,10 +677,90 @@ impl DesktopAppState {
                 self.selected_agent_id = id;
                 self.selected_thread_id = None;
                 self.active_page = NavPage::Chats;
+                self.reset_chat_pagination();
                 self.new_crew_dialog_open = false;
                 self.toast_message = Some(format!("Added {clean_name} to your crew"));
                 self.refresh_all();
             }
+        }
+    }
+
+    pub fn refresh_cli_subscriptions(&mut self) {
+        self.cli_subscriptions = detect_cli_subscriptions();
+        self.toast_message = Some("Checked installed subscription CLIs".into());
+    }
+
+    pub fn connect_subscription_crew(&mut self, flavor: AcpFlavor) {
+        if let Some(existing) = self.overview.as_ref().and_then(|o| {
+            o.agents
+                .iter()
+                .find(|a| {
+                    a.agent.runtime_kind == AgentRuntimeKind::AcpCli
+                        && a.agent.acp_flavor == Some(flavor)
+                })
+                .map(|a| a.agent.id.clone())
+        }) {
+            self.selected_agent_id = existing;
+            self.selected_thread_id = None;
+            self.active_page = NavPage::Chats;
+            self.reset_chat_pagination();
+            self.refresh_all();
+            return;
+        }
+        let (name, title, shape, tone) = subscription_crew_defaults(flavor);
+        self.create_crew_member(name, title, AgentRuntimeKind::AcpCli, flavor, shape, tone);
+    }
+
+    pub fn launch_cli_login(&mut self, login_cmd: &str) {
+        #[cfg(target_os = "macos")]
+        {
+            let escaped = login_cmd.replace('\\', "\\\\").replace('"', "\\\"");
+            let script = format!("tell application \"Terminal\" to do script \"{escaped}\"");
+            let res = std::process::Command::new("osascript")
+                .args(["-e", &script, "-e", "tell application \"Terminal\" to activate"])
+                .spawn();
+            match res {
+                Ok(_) => {
+                    self.toast_message = Some(format!("Opened Terminal to run `{login_cmd}`"));
+                }
+                Err(_) => {
+                    self.status_banner =
+                        Some(format!("Open your terminal and run `{login_cmd}` to sign in."));
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.toast_message = Some(format!("Run `{login_cmd}` in your terminal to sign in."));
+        }
+    }
+
+    pub fn save_api_provider(&mut self, kind: ProviderKind, model: &str, api_key: &str) {
+        let preset = provider_preset_defaults(kind);
+        let default_model = if model.trim().is_empty() {
+            preset.default_model.to_owned()
+        } else {
+            model.trim().to_owned()
+        };
+        let key_trimmed = api_key.trim();
+        let api_key_inline = if preset.secret_key.is_some() && !key_trimmed.is_empty() {
+            Some(key_trimmed.to_owned())
+        } else {
+            None
+        };
+        let provider = ProviderConfig {
+            id: preset.id.to_owned(),
+            label: preset.label.to_owned(),
+            kind,
+            base_url: preset.base_url.to_owned(),
+            default_model,
+            api_key_secret: preset.secret_key.map(str::to_owned),
+            api_key_inline,
+            enabled: true,
+        };
+        if self.dispatch(Command::UpsertProvider { provider }).is_ok() {
+            self.toast_message = Some(format!("Saved {} provider", preset.label));
+            self.cli_subscriptions = detect_cli_subscriptions();
         }
     }
 
@@ -894,6 +994,99 @@ fn advance_page_window(current: usize, page_size: usize, total: usize) -> usize 
     current.saturating_add(page_size).min(total)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub base_url: &'static str,
+    pub default_model: &'static str,
+    pub secret_key: Option<&'static str>,
+}
+
+pub fn provider_preset_defaults(kind: ProviderKind) -> ProviderPreset {
+    match kind {
+        ProviderKind::Anthropic => ProviderPreset {
+            id: "anthropic",
+            label: "Anthropic",
+            base_url: "https://api.anthropic.com",
+            default_model: "claude-sonnet-4-20250514",
+            secret_key: Some("ANTHROPIC_API_KEY"),
+        },
+        ProviderKind::Gemini => ProviderPreset {
+            id: "gemini",
+            label: "Google Gemini",
+            base_url: "https://generativelanguage.googleapis.com",
+            default_model: "gemini-2.5-pro",
+            secret_key: Some("GEMINI_API_KEY"),
+        },
+        ProviderKind::OpenRouter => ProviderPreset {
+            id: "openrouter",
+            label: "OpenRouter",
+            base_url: "https://openrouter.ai/api/v1",
+            default_model: "anthropic/claude-sonnet-4",
+            secret_key: Some("OPENROUTER_API_KEY"),
+        },
+        ProviderKind::DeepSeek => ProviderPreset {
+            id: "deepseek",
+            label: "DeepSeek",
+            base_url: "https://api.deepseek.com/v1",
+            default_model: "deepseek-chat",
+            secret_key: Some("DEEPSEEK_API_KEY"),
+        },
+        ProviderKind::Ollama => ProviderPreset {
+            id: "ollama",
+            label: "Ollama (Local)",
+            base_url: "http://127.0.0.1:11434/v1",
+            default_model: "llama3.2",
+            secret_key: None,
+        },
+        _ => ProviderPreset {
+            id: "openai",
+            label: "OpenAI",
+            base_url: "https://api.openai.com/v1",
+            default_model: "gpt-4.1",
+            secret_key: Some("OPENAI_API_KEY"),
+        },
+    }
+}
+
+pub fn subscription_crew_defaults(
+    flavor: AcpFlavor,
+) -> (&'static str, &'static str, AgentShapeName, AgentTone) {
+    match flavor {
+        AcpFlavor::ClaudeCode => (
+            "Claude",
+            "Claude subscription via official CLI",
+            AgentShapeName::Sunny8,
+            AgentTone::Ember,
+        ),
+        AcpFlavor::Codex => (
+            "Codex",
+            "ChatGPT / Codex subscription via official CLI",
+            AgentShapeName::Cookie9,
+            AgentTone::Glow,
+        ),
+        AcpFlavor::GeminiCli => (
+            "Gemini",
+            "Google Gemini subscription via official CLI",
+            AgentShapeName::Clover4,
+            AgentTone::Sky,
+        ),
+        AcpFlavor::OpenCode => (
+            "OpenCode",
+            "OpenCode CLI workspace crew",
+            AgentShapeName::Cookie6,
+            AgentTone::Tide,
+        ),
+        _ => (
+            "External CLI",
+            "External ACP CLI crew",
+            AgentShapeName::Wave10,
+            AgentTone::Slate,
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -922,5 +1115,19 @@ mod tests {
         assert_eq!(advance_page_window(4, 2, 5), 5);
         assert_eq!(advance_page_window(5, 2, 5), 5);
         assert_eq!(advance_page_window(20, 20, 35), 35);
+    }
+
+    #[test]
+    fn provider_and_subscription_presets_cover_major_vendors() {
+        let anth = provider_preset_defaults(ProviderKind::Anthropic);
+        assert_eq!(anth.secret_key, Some("ANTHROPIC_API_KEY"));
+        let gem = provider_preset_defaults(ProviderKind::Gemini);
+        assert_eq!(gem.secret_key, Some("GEMINI_API_KEY"));
+        let ollama = provider_preset_defaults(ProviderKind::Ollama);
+        assert!(ollama.secret_key.is_none());
+
+        assert_eq!(subscription_crew_defaults(AcpFlavor::ClaudeCode).0, "Claude");
+        assert_eq!(subscription_crew_defaults(AcpFlavor::Codex).0, "Codex");
+        assert_eq!(subscription_crew_defaults(AcpFlavor::GeminiCli).0, "Gemini");
     }
 }

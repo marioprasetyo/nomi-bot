@@ -268,3 +268,134 @@ echo '{"jsonrpc":"2.0","id":1,"result":{"text":"done"}}'
         other => panic!("unexpected: {other:?}"),
     }
 }
+
+#[test]
+fn subscription_specs_include_claude_codex_gemini_and_opencode() {
+    let specs = nomibot_agent::subscription_specs();
+    let flavors: Vec<AcpFlavor> = specs.iter().map(|s| s.flavor).collect();
+    assert!(flavors.contains(&AcpFlavor::ClaudeCode));
+    assert!(flavors.contains(&AcpFlavor::Codex));
+    assert!(flavors.contains(&AcpFlavor::GeminiCli));
+    assert!(flavors.contains(&AcpFlavor::OpenCode));
+    for s in specs {
+        assert!(!s.binary.is_empty());
+        assert!(!s.install_hint.is_empty());
+        assert!(!s.login_cmd.is_empty());
+        assert!(!s.label.is_empty());
+    }
+}
+
+#[test]
+fn build_cli_invocation_selects_native_streaming_protocol_and_custom_override() {
+    use nomibot_agent::{build_cli_invocation, CliProtocol};
+
+    let claude = build_cli_invocation(AcpFlavor::ClaudeCode, None, "hello world", "/tmp", "sonnet");
+    assert_eq!(claude.protocol, CliProtocol::ClaudeStreamJson);
+    assert_eq!(claude.bin, "claude");
+    assert!(claude.stdin_payload.is_none());
+    assert!(claude.args.contains(&"--output-format".to_owned()));
+    assert!(claude.args.contains(&"stream-json".to_owned()));
+
+    let codex = build_cli_invocation(AcpFlavor::Codex, None, "check diff", "/tmp", "gpt-5");
+    assert_eq!(codex.protocol, CliProtocol::CodexJsonl);
+    assert_eq!(codex.bin, "codex");
+    assert!(codex.stdin_payload.is_none());
+    assert!(codex.args.contains(&"exec".to_owned()));
+    assert!(codex.args.contains(&"--json".to_owned()));
+
+    let gemini = build_cli_invocation(AcpFlavor::GeminiCli, None, "summarize", "/tmp", "gemini-2.5-pro");
+    assert_eq!(gemini.protocol, CliProtocol::GeminiStreamJson);
+    assert_eq!(gemini.bin, "gemini");
+    assert!(gemini.stdin_payload.is_none());
+    assert!(gemini.args.contains(&"stream-json".to_owned()));
+
+    let opencode = build_cli_invocation(AcpFlavor::OpenCode, None, "hi", "/tmp", "default");
+    assert_eq!(opencode.protocol, CliProtocol::OpenCodeJson);
+    assert_eq!(opencode.bin, "opencode");
+    assert!(opencode.stdin_payload.is_none());
+
+    let custom = build_cli_invocation(AcpFlavor::ClaudeCode, Some("sh /tmp/fake.sh"), "hi", "/tmp", "sonnet");
+    assert_eq!(custom.protocol, CliProtocol::AcpJsonRpc);
+    assert_eq!(custom.bin, "sh");
+    assert!(custom.stdin_payload.is_some());
+}
+
+#[test]
+fn parse_cli_stream_line_handles_claude_codex_gemini_opencode_and_acp() {
+    use nomibot_agent::{parse_cli_stream_line, CliProtocol, CliStreamEvent};
+
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::ClaudeStreamJson,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi "}}}"#,
+        ),
+        Some(CliStreamEvent::TextDelta("Hi ".into()))
+    );
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::ClaudeStreamJson,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"plan"}}}"#,
+        ),
+        Some(CliStreamEvent::ThinkingDelta("plan".into()))
+    );
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::ClaudeStreamJson,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Full reply"}]}}"#,
+        ),
+        Some(CliStreamEvent::FallbackText("Full reply".into()))
+    );
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::ClaudeStreamJson,
+            r#"{"type":"result","is_error":true,"result":"Please run claude login"}"#,
+        ),
+        Some(CliStreamEvent::Error("Please run claude login".into()))
+    );
+
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::CodexJsonl,
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"Codex reply"}}"#,
+        ),
+        Some(CliStreamEvent::FallbackText("Codex reply".into()))
+    );
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::CodexJsonl,
+            r#"{"type":"item.updated","item":{"type":"agent_message","delta":"part"}}"#,
+        ),
+        Some(CliStreamEvent::TextDelta("part".into()))
+    );
+
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::GeminiStreamJson,
+            r#"{"type":"message","role":"assistant","content":"Gem ","delta":true}"#,
+        ),
+        Some(CliStreamEvent::TextDelta("Gem ".into()))
+    );
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::GeminiStreamJson,
+            r#"{"type":"message","role":"assistant","content":"Full gem","delta":false}"#,
+        ),
+        Some(CliStreamEvent::FallbackText("Full gem".into()))
+    );
+
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::OpenCodeJson,
+            r#"{"type":"text","part":{"text":"OpenCode ok"}}"#,
+        ),
+        Some(CliStreamEvent::TextDelta("OpenCode ok".into()))
+    );
+
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::AcpJsonRpc,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"text":"acp!"}}"#,
+        ),
+        Some(CliStreamEvent::TextDelta("acp!".into()))
+    );
+}

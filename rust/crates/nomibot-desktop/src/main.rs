@@ -27,10 +27,13 @@ pub struct NomiBotApp {
     pub tool_name_input: Entity<InputState>,
     pub tool_url_input: Entity<InputState>,
     pub memory_input: Entity<InputState>,
+    pub provider_model_input: Entity<InputState>,
+    pub provider_key_input: Entity<InputState>,
     pub showcase_list: ListState,
     pub chat_list: ListState,
     pub last_chat_key: String,
     pub ds_scroll: ScrollHandle,
+    pub plugins_scroll: ScrollHandle,
     pub console_scroll: ScrollHandle,
     pub inspector_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -66,6 +69,14 @@ impl NomiBotApp {
         });
         let memory_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Save a preference, fact, or goal…")
+        });
+        let provider_model_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Model ID (optional, uses preset default)")
+        });
+        let provider_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Paste API key (stored in memory secret store)")
+                .masked(true)
         });
 
         let sub_auth_email = cx.subscribe_in(
@@ -152,10 +163,13 @@ impl NomiBotApp {
             tool_name_input,
             tool_url_input,
             memory_input,
+            provider_model_input,
+            provider_key_input,
             showcase_list: ListState::new(0, ListAlignment::Top, px(220.0)),
             chat_list: ListState::new(0, ListAlignment::Bottom, px(220.0)),
             last_chat_key: String::new(),
             ds_scroll: ScrollHandle::new(),
+            plugins_scroll: ScrollHandle::new(),
             console_scroll: ScrollHandle::new(),
             inspector_scroll: ScrollHandle::new(),
             _subscriptions: vec![
@@ -221,10 +235,11 @@ impl NomiBotApp {
     pub fn submit_new_crew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.new_crew_name_input.read(cx).value().to_string();
         let runtime = self.state.new_crew_runtime;
+        let flavor = self.state.new_crew_acp_flavor;
         let shape = self.state.new_crew_shape;
         let tone = self.state.new_crew_tone;
         self.state
-            .create_crew_member(&name, "", runtime, shape, tone);
+            .create_crew_member(&name, "", runtime, flavor, shape, tone);
         self.new_crew_name_input
             .update(cx, |s, cx| s.set_value("", window, cx));
         cx.notify();

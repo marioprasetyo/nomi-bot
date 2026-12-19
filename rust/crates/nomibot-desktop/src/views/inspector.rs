@@ -256,20 +256,46 @@ impl NomiBotApp {
                             ),
                     )
                     .child(
-                        nv_button(
-                            "insp-copy",
-                            "",
-                            NvButtonVariant::Ghost,
-                            NvButtonSize::Sm,
-                            Some(IconName::Copy),
-                            None,
-                            &t,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(addr_copy.clone()));
-                            this.state.toast_message = Some("Copied host URL".into());
-                            cx.notify();
-                        })),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                nv_button(
+                                    "insp-providers",
+                                    "Providers",
+                                    NvButtonVariant::Ghost,
+                                    NvButtonSize::Sm,
+                                    None,
+                                    None,
+                                    &t,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.active_page = crate::state::NavPage::Plugins;
+                                    this.state.active_plugin_tab =
+                                        crate::state::PluginTab::Providers;
+                                    this.state.refresh_cli_subscriptions();
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                nv_button(
+                                    "insp-copy",
+                                    "",
+                                    NvButtonVariant::Ghost,
+                                    NvButtonSize::Sm,
+                                    Some(IconName::Copy),
+                                    None,
+                                    &t,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        addr_copy.clone(),
+                                    ));
+                                    this.state.toast_message = Some("Copied host URL".into());
+                                    cx.notify();
+                                })),
+                            ),
                     ),
             )
             .into_any_element()

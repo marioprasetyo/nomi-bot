@@ -3870,6 +3870,7 @@ dependencies = [
  "gpui",
  "gpui-component",
  "gpui-component-assets",
+ "nomibot-agent",
  "nomibot-core",
  "nomibot-engine",
  "nomibot-host-gateway",
