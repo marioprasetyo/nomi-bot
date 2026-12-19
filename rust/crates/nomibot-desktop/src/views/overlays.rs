@@ -242,6 +242,63 @@ impl NomiBotApp {
                 }
             }
 
+            let show_sign_out = self.state.auth.is_authenticated()
+                && (q.is_empty()
+                    || "sign out".contains(&q)
+                    || "log out".contains(&q)
+                    || "account".contains(&q));
+            if show_sign_out {
+                let email_hint = self
+                    .state
+                    .auth
+                    .session
+                    .as_ref()
+                    .map(|s| s.email.clone())
+                    .unwrap_or_else(|| "Return to login".into());
+                results = results.child(nv_command_group_label("Account", &t));
+                results = results.child(
+                    div()
+                        .id("cmd-sign-out")
+                        .mx(px(8.0))
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(R_SM))
+                        .hover(|s| s.bg(t.surface_hover))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.sign_out(window, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    Icon::new(IconName::CircleUser)
+                                        .size(px(15.0))
+                                        .text_color(t.text_3),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(TEXT_CONTROL))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(t.text)
+                                        .child("Sign out"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(TEXT_META))
+                                .text_color(t.text_3)
+                                .child(email_hint),
+                        ),
+                );
+            }
+
             layers.push(
                 nv_command_palette(
                     Input::new(&self.command_search_input)

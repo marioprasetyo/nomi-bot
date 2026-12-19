@@ -7,7 +7,9 @@ use crate::ds::primitives::{
     NvCardPadding,
 };
 use crate::ds::shells::{nv_scroll_y_stretch, nv_top_bar};
-use crate::ds::tokens::{permission_label, phase_label, runtime_label, NomiTokens, TEXT_META};
+use crate::ds::tokens::{
+    permission_label, phase_label, runtime_label, NomiTokens, R_PILL, TEXT_META,
+};
 use crate::NomiBotApp;
 
 impl NomiBotApp {
@@ -17,6 +19,7 @@ impl NomiBotApp {
         let (shape, tone) = self.state.selected_agent_look();
         let addr_url = format!("http://{}", self.state.gateway_addr);
         let addr_copy = addr_url.clone();
+        let auth_copy = self.state.auth.copy();
 
         let topbar = nv_top_bar(
             div()
@@ -50,6 +53,89 @@ impl NomiBotApp {
             .flex()
             .flex_col()
             .gap(px(16.0));
+        if let Some(session) = self.state.auth.session.clone() {
+            body = body.child(
+                nv_card(NvCardElevation::Flat, NvCardPadding::Sm, &t)
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .w(px(32.0))
+                                    .h(px(32.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(R_PILL))
+                                    .bg(t.surface_2)
+                                    .border_1()
+                                    .border_color(t.border_strong)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text)
+                                            .child(session.initials),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text)
+                                            .truncate()
+                                            .child(session.display_name),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(t.text_3)
+                                            .truncate()
+                                            .child(session.email),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(nv_badge(
+                                auth_copy.provider_label(session.provider),
+                                NvBadgeTone::Neutral,
+                                false,
+                                &t,
+                            ))
+                            .child(
+                                nv_button(
+                                    "insp-sign-out",
+                                    "Sign out",
+                                    NvButtonVariant::Ghost,
+                                    NvButtonSize::Sm,
+                                    None,
+                                    None,
+                                    &t,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.sign_out(window, cx);
+                                })),
+                            ),
+                    ),
+            );
+        }
         if let Some(a) = agent {
             let rt = runtime_label(a.agent.runtime_kind, a.agent.acp_flavor);
             let perm = permission_label(a.agent.permission_level);

@@ -8,6 +8,10 @@ use std::sync::Arc;
 use tokio::runtime::Runtime;
 use tokio::sync::broadcast;
 
+use crate::auth::{
+    current_time_ms, AuthFlowState, AuthLocale, AuthSession, AuthStep, AUTH_LOCALE_META_KEY,
+    AUTH_SESSION_META_KEY,
+};
 use crate::ds::blocks::{
     ArtifactViewTab, ConsoleLevel, ConsoleLineView, FileChipStatus, PlanRunState,
 };
@@ -80,6 +84,9 @@ pub struct DesktopAppState {
     pub runtime: Arc<Runtime>,
     pub engine: Arc<NomiBotEngine>,
     pub gateway_addr: String,
+
+    pub auth: AuthFlowState,
+    pub last_auth_countdown_sec: Option<u64>,
 
     pub active_page: NavPage,
     pub rail_open: bool,
@@ -164,6 +171,21 @@ impl DesktopAppState {
         let secrets = InMemorySecretStore::new();
         let engine = NomiBotEngine::open(cfg.clone(), secrets).expect("failed to open NomiBot engine");
 
+        let saved_locale = engine
+            .storage
+            .get_meta(AUTH_LOCALE_META_KEY)
+            .ok()
+            .flatten()
+            .map(|raw| AuthLocale::parse(&raw))
+            .unwrap_or(AuthLocale::En);
+        let saved_session = engine
+            .storage
+            .get_meta(AUTH_SESSION_META_KEY)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<AuthSession>(&raw).ok());
+        let auth = AuthFlowState::new(saved_session, saved_locale);
+
         let gw_engine = engine.clone();
         let listen_addr = cfg.listen_addr.clone();
         let gateway_addr = runtime.block_on(async move {
@@ -191,6 +213,8 @@ impl DesktopAppState {
             runtime,
             engine,
             gateway_addr,
+            auth,
+            last_auth_countdown_sec: None,
             active_page: NavPage::ShowcaseSession,
             rail_open: true,
             rail_tab: RailTab::Crew,
@@ -278,8 +302,38 @@ impl DesktopAppState {
         app
     }
 
+    pub fn persist_auth_session(&self) {
+        match &self.auth.session {
+            Some(session) => {
+                if let Ok(json) = serde_json::to_string(session) {
+                    let _ = self.engine.storage.set_meta(AUTH_SESSION_META_KEY, &json);
+                }
+            }
+            None => {
+                let _ = self.engine.storage.delete_meta(AUTH_SESSION_META_KEY);
+            }
+        }
+    }
+
+    pub fn persist_auth_locale(&self) {
+        let _ = self
+            .engine
+            .storage
+            .set_meta(AUTH_LOCALE_META_KEY, self.auth.locale.as_str());
+    }
+
     pub fn drain_streams(&mut self) -> bool {
         let mut dirty = false;
+        let mut auth_tick = false;
+
+        if !self.auth.is_authenticated() && self.auth.step == AuthStep::VerifyCode {
+            let secs = self.auth.resend_seconds_remaining(current_time_ms());
+            if self.last_auth_countdown_sec != Some(secs) {
+                self.last_auth_countdown_sec = Some(secs);
+                auth_tick = true;
+            }
+        }
+
         while let Ok(env) = self.event_rx.try_recv() {
             dirty = true;
             if matches!(env.event, DomainEvent::MessagePosted { .. }) {
@@ -317,7 +371,7 @@ impl DesktopAppState {
         if dirty {
             self.refresh_all();
         }
-        dirty
+        dirty || auth_tick
     }
 
     pub fn active_conversation_id(&self) -> String {

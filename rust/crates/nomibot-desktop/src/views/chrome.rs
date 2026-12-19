@@ -324,7 +324,14 @@ impl NomiBotApp {
                             .text_size(px(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.text_2)
-                            .child("NB"),
+                            .child(
+                                self.state
+                                    .auth
+                                    .session
+                                    .as_ref()
+                                    .map(|s| s.initials.clone())
+                                    .unwrap_or_else(|| "NB".into()),
+                            ),
                     ),
             );
 
