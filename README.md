@@ -33,3 +33,9 @@ cargo run -p nomibot-desktop
 # Run headless daemon
 cargo run -p nomibot-daemon -- --data-dir ./nomibot-data --bind 127.0.0.1:7420 --print-pairing-code
 ```
+
+## License
+
+NomiBot is licensed under the **PolyForm Noncommercial License 1.0.0** — see [LICENSE](LICENSE) for full terms.
+
+It is source-available and free for personal, educational, and noncommercial use. Commercial use requires a separate commercial license from Trian Damai (`@triandamai`).
