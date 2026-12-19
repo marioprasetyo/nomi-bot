@@ -1,0 +1,200 @@
+use gpui::{div, prelude::*, px, relative, AnyElement, ClipboardItem, Context, FontWeight};
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::IconName;
+
+use crate::ds::blocks::nv_agent_shape;
+use crate::ds::primitives::{
+    nv_badge, nv_button, nv_card, NvBadgeTone, NvButtonSize, NvButtonVariant, NvCardElevation,
+    NvCardPadding,
+};
+use crate::ds::shells::nv_top_bar;
+use crate::ds::tokens::{permission_label, phase_label, runtime_label, NomiTokens, TEXT_META};
+use crate::NomiBotApp;
+
+impl NomiBotApp {
+    pub fn render_inspector(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = NomiTokens::for_mode(self.state.dark_mode);
+        let agent = self.state.selected_agent().cloned();
+        let (shape, tone) = self.state.selected_agent_look();
+        let addr_url = format!("http://{}", self.state.gateway_addr);
+        let addr_copy = addr_url.clone();
+
+        let topbar = nv_top_bar(
+            div()
+                .text_size(px(TEXT_META))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.text_2)
+                .child("Inspector")
+                .into_any_element(),
+            nv_button(
+                "insp-close",
+                "",
+                NvButtonVariant::Ghost,
+                NvButtonSize::Sm,
+                Some(IconName::Close),
+                None,
+                &t,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.state.inspector_open = false;
+                cx.notify();
+            }))
+            .into_any_element(),
+            true,
+            &t,
+        );
+
+        let mut body = div().p(px(16.0)).flex().flex_col().gap(px(16.0));
+        if let Some(a) = agent {
+            let rt = runtime_label(a.agent.runtime_kind, a.agent.acp_flavor);
+            let perm = permission_label(a.agent.permission_level);
+
+            body = body
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(nv_agent_shape(shape, tone, 38.0, true))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text)
+                                        .truncate()
+                                        .child(a.agent.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(TEXT_META))
+                                        .text_color(t.text_3)
+                                        .truncate()
+                                        .child(a.agent.title.clone()),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .child(nv_badge(phase_label(a.phase), NvBadgeTone::Accent, true, &t))
+                        .child(nv_badge(rt, NvBadgeTone::Neutral, false, &t)),
+                )
+                .child(
+                    nv_card(NvCardElevation::Flat, NvCardPadding::Sm, &t)
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(kv_line("Model", a.agent.model_id.clone(), &t))
+                        .child(kv_line("Permissions", perm, &t))
+                        .child(kv_line(
+                            "Memory",
+                            if a.agent.uses_memory { "Enabled" } else { "Off" },
+                            &t,
+                        ))
+                        .child(kv_line(
+                            "Tools",
+                            a.agent.enabled_tools.len().to_string(),
+                            &t,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(TEXT_META))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_3)
+                                .child("SOUL.md"),
+                        )
+                        .child(
+                            nv_card(NvCardElevation::Flat, NvCardPadding::Sm, &t)
+                                .text_size(px(TEXT_META))
+                                .line_height(relative(1.5))
+                                .text_color(t.text_2)
+                                .child(a.agent.system_soul.clone()),
+                        ),
+                );
+        }
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(topbar)
+            .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(body))
+            .child(
+                div()
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .border_t_1()
+                    .border_color(t.border)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(t.accent))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(t.text_3)
+                                    .truncate()
+                                    .child(addr_url),
+                            ),
+                    )
+                    .child(
+                        nv_button(
+                            "insp-copy",
+                            "",
+                            NvButtonVariant::Ghost,
+                            NvButtonSize::Sm,
+                            Some(IconName::Copy),
+                            None,
+                            &t,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(addr_copy.clone()));
+                            this.state.toast_message = Some("Copied host URL".into());
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+fn kv_line(label: &'static str, value: impl Into<gpui::SharedString>, t: &NomiTokens) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(div().text_size(px(TEXT_META)).text_color(t.text_3).child(label))
+        .child(
+            div()
+                .min_w_0()
+                .text_size(px(TEXT_META))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.text)
+                .truncate()
+                .child(value.into()),
+        )
+}

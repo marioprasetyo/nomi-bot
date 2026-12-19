@@ -1,0 +1,239 @@
+mod ds;
+mod state;
+mod views;
+
+use ds::assets::NomiAssets;
+use ds::shells::nv_app_shell;
+use ds::tokens::{apply_nomi_theme, NomiTokens};
+use gpui::{
+    div, prelude::*, px, size, App, Application, Bounds, Context, Entity, IntoElement, Render,
+    Subscription, Window, WindowBounds, WindowOptions,
+};
+use gpui_component::input::{InputEvent, InputState};
+use gpui_component::{Root, TitleBar};
+use state::{DesktopAppState, NavPage};
+use std::time::Duration;
+
+pub struct NomiBotApp {
+    pub state: DesktopAppState,
+    pub composer: Entity<InputState>,
+    pub sidebar_search_input: Entity<InputState>,
+    pub command_search_input: Entity<InputState>,
+    pub new_crew_name_input: Entity<InputState>,
+    pub tool_name_input: Entity<InputState>,
+    pub tool_url_input: Entity<InputState>,
+    pub memory_input: Entity<InputState>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl NomiBotApp {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = DesktopAppState::boot();
+        let composer = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Ask Nomi anything, attach context, or describe a task to run…")
+        });
+        let sidebar_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let command_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Jump to a page, crew member, or /ds…")
+        });
+        let new_crew_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Koda, Dana, Claude ACP"));
+        let tool_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("tool_slug (e.g. fetch_ip)"));
+        let tool_url_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("https://api.example.com/data?q={query}")
+        });
+        let memory_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Save a preference, fact, or goal…")
+        });
+
+        let sub_composer =
+            cx.subscribe_in(&composer, window, |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { secondary: false } = ev {
+                    this.submit_composer(window, cx);
+                }
+            });
+
+        let sub_search =
+            cx.subscribe(&sidebar_search_input, |this, state, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.state.sidebar_search = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
+
+        let sub_cmd =
+            cx.subscribe(&command_search_input, |this, state, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.state.command_query = state.read(cx).value().to_string();
+                    cx.notify();
+                }
+            });
+
+        let sub_memory =
+            cx.subscribe_in(&memory_input, window, |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { secondary: false } = ev {
+                    this.submit_memory(window, cx);
+                }
+            });
+
+        let sub_new_crew = cx.subscribe_in(
+            &new_crew_name_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { secondary: false } = ev {
+                    this.submit_new_crew(window, cx);
+                }
+            },
+        );
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(80))
+                    .await;
+                let ok = this.update(cx, |app, cx| {
+                    if app.state.drain_streams() {
+                        cx.notify();
+                    }
+                });
+                if ok.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        Self {
+            state,
+            composer,
+            sidebar_search_input,
+            command_search_input,
+            new_crew_name_input,
+            tool_name_input,
+            tool_url_input,
+            memory_input,
+            _subscriptions: vec![sub_composer, sub_search, sub_cmd, sub_memory, sub_new_crew],
+        }
+    }
+
+    pub fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value().to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        self.composer
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.state.send_chat_message(text);
+        cx.notify();
+    }
+
+    pub fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.command_palette_open = !self.state.command_palette_open;
+        if self.state.command_palette_open {
+            self.state.command_query.clear();
+            self.command_search_input.update(cx, |s, cx| {
+                s.set_value("", window, cx);
+                s.focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn open_new_crew_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.new_crew_dialog_open = true;
+        self.new_crew_name_input.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn submit_new_crew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.new_crew_name_input.read(cx).value().to_string();
+        let runtime = self.state.new_crew_runtime;
+        let shape = self.state.new_crew_shape;
+        let tone = self.state.new_crew_tone;
+        self.state
+            .create_crew_member(&name, "", runtime, shape, tone);
+        self.new_crew_name_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        cx.notify();
+    }
+}
+
+impl Render for NomiBotApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = NomiTokens::for_mode(self.state.dark_mode);
+        let stage = match self.state.active_page {
+            NavPage::Home => self.render_home_stage(cx).into_any_element(),
+            NavPage::Chats | NavPage::Channels => {
+                self.render_chat_stage(window, cx).into_any_element()
+            }
+            NavPage::Scout => self.render_scout_stage(cx).into_any_element(),
+            NavPage::Workflows => self.render_workflows_stage(cx).into_any_element(),
+            NavPage::Plugins => self.render_plugins_stage(cx).into_any_element(),
+            NavPage::Host => self.render_host_stage(cx).into_any_element(),
+            NavPage::DesignSystem => self.render_ds_gallery(cx).into_any_element(),
+        };
+
+        let rail = self.state.rail_open.then(|| self.render_rail(cx));
+        let inspector = self
+            .state
+            .inspector_open
+            .then(|| self.render_inspector(cx));
+
+        let mut root = div()
+            .relative()
+            .size_full()
+            .bg(t.rail)
+            .flex()
+            .flex_col()
+            .child(self.render_titlebar(window, cx))
+            .child(nv_app_shell(
+                self.render_spine(cx),
+                rail,
+                stage,
+                inspector,
+                &t,
+            ));
+
+        for overlay in self.render_overlays(cx) {
+            root = root.child(overlay);
+        }
+        root
+    }
+}
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::from_default_env()
+                .add_directive("info".parse().unwrap()),
+        )
+        .init();
+
+    Application::new()
+        .with_assets(NomiAssets)
+        .run(|cx: &mut App| {
+            gpui_component::init(cx);
+            apply_nomi_theme(true, None, cx);
+
+            let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitleBar::title_bar_options()),
+                    window_min_size: Some(size(px(940.0), px(620.0))),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let view = cx.new(|cx| NomiBotApp::new(window, cx));
+                    cx.new(|cx| Root::new(view, window, cx))
+                },
+            )
+            .expect("failed to open NomiBot window");
+        });
+}

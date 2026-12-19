@@ -1,0 +1,559 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionLevel {
+    FullAccess,
+    #[default]
+    Confined,
+    Ask,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRuntimeKind {
+    #[default]
+    Native,
+    AcpCli,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPhase {
+    #[default]
+    Idle,
+    Thinking,
+    CallingTool,
+    WritingReply,
+    WaitingApproval,
+    WaitingAnswer,
+    Retrying,
+    Compacting,
+    Stopped,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AcpFlavor {
+    #[default]
+    Generic,
+    ClaudeCode,
+    Codex,
+    GeminiCli,
+    OpenCode,
+    Cursor,
+    Cline,
+    Grok,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentProfile {
+    pub id: String,
+    pub name: String,
+    pub title: String,
+    pub avatar_seed: String,
+    pub accent_color: String,
+    pub system_soul: String,
+    pub base_soul_id: Option<String>,
+    pub workspace_dir: String,
+    pub runtime_kind: AgentRuntimeKind,
+    pub acp_flavor: Option<AcpFlavor>,
+    pub acp_command: Option<String>,
+    pub provider_id: String,
+    pub model_id: String,
+    pub permission_level: PermissionLevel,
+    pub pinned: bool,
+    pub hidden: bool,
+    pub uses_memory: bool,
+    pub max_tool_turns: u32,
+    pub enabled_tools: Vec<String>,
+    pub enabled_mcp_servers: Vec<String>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentDraft {
+    pub name: String,
+    pub title: String,
+    #[serde(default)]
+    pub avatar_seed: String,
+    #[serde(default)]
+    pub accent_color: String,
+    #[serde(default)]
+    pub system_soul: String,
+    pub base_soul_id: Option<String>,
+    pub workspace_dir: Option<String>,
+    #[serde(default)]
+    pub runtime_kind: AgentRuntimeKind,
+    pub acp_flavor: Option<AcpFlavor>,
+    pub acp_command: Option<String>,
+    pub provider_id: Option<String>,
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub permission_level: PermissionLevel,
+    #[serde(default = "default_true")]
+    pub uses_memory: bool,
+    #[serde(default)]
+    pub enabled_tools: Vec<String>,
+    #[serde(default)]
+    pub enabled_mcp_servers: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentPatch {
+    pub name: Option<String>,
+    pub title: Option<String>,
+    pub accent_color: Option<String>,
+    pub system_soul: Option<String>,
+    pub runtime_kind: Option<AgentRuntimeKind>,
+    pub acp_flavor: Option<AcpFlavor>,
+    pub acp_command: Option<String>,
+    pub provider_id: Option<String>,
+    pub model_id: Option<String>,
+    pub permission_level: Option<PermissionLevel>,
+    pub pinned: Option<bool>,
+    pub hidden: Option<bool>,
+    pub uses_memory: Option<bool>,
+    pub max_tool_turns: Option<u32>,
+    pub enabled_tools: Option<Vec<String>>,
+    pub enabled_mcp_servers: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadSummary {
+    pub id: String,
+    pub agent_id: String,
+    pub title: String,
+    pub is_main: bool,
+    pub parent_thread_id: Option<String>,
+    pub branched_from_message_id: Option<String>,
+    pub message_count: u32,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConversationTarget {
+    Agent {
+        agent_id: String,
+        thread_id: Option<String>,
+    },
+    Channel {
+        channel_id: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueAction {
+    Pause,
+    Resume,
+    CancelItem,
+    ClearAll,
+    MoveUp,
+    MoveDown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueItemStatus {
+    Queued,
+    Paused,
+    Running,
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueItemView {
+    pub id: String,
+    pub agent_id: String,
+    pub thread_id: String,
+    pub preview: String,
+    pub sender: String,
+    pub status: QueueItemStatus,
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case")]
+pub enum StopScope {
+    ThisChat { conversation_id: String },
+    Agent { agent_id: String },
+    Everything,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    Accept,
+    Decline,
+    AlwaysAllowForAgent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentRef {
+    pub id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub path: Option<String>,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextRef {
+    pub provider_id: String,
+    pub uri: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelView {
+    pub id: String,
+    pub name: String,
+    pub topic: String,
+    pub owner_agent_id: Option<String>,
+    pub member_agent_ids: Vec<String>,
+    pub archived: bool,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowUpTopic {
+    #[default]
+    Deadlines,
+    Replies,
+    NextSteps,
+    Ideas,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowUpStatus {
+    #[default]
+    Open,
+    Snoozed,
+    Completed,
+    Dismissed,
+    Parked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowUpItem {
+    pub id: String,
+    pub agent_id: String,
+    pub thread_id: Option<String>,
+    pub source_message_id: Option<String>,
+    pub topic: FollowUpTopic,
+    pub title: String,
+    pub detail: String,
+    pub draft_reply: Option<String>,
+    pub status: FollowUpStatus,
+    pub pinned: bool,
+    pub due_at_ms: Option<u64>,
+    pub snoozed_until_ms: Option<u64>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowUpAction {
+    Complete,
+    Dismiss,
+    Pin,
+    Unpin,
+    Snooze { until_ms: u64 },
+    Reopen,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScoutConfig {
+    pub enabled: bool,
+    pub topic_deadlines: bool,
+    pub topic_replies: bool,
+    pub topic_next_steps: bool,
+    pub topic_ideas: bool,
+    pub alert_window_start_hour: u8,
+    pub alert_window_end_hour: u8,
+    pub daily_review_cap: u32,
+    pub skill_learning_enabled: bool,
+    pub notify_enabled: bool,
+    pub reviews_today: u32,
+}
+
+impl Default for ScoutConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            topic_deadlines: true,
+            topic_replies: true,
+            topic_next_steps: true,
+            topic_ideas: false,
+            alert_window_start_hour: 9,
+            alert_window_end_hour: 19,
+            daily_review_cap: 12,
+            skill_learning_enabled: true,
+            notify_enabled: true,
+            reviews_today: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScoutConfigPatch {
+    pub enabled: Option<bool>,
+    pub topic_deadlines: Option<bool>,
+    pub topic_replies: Option<bool>,
+    pub topic_next_steps: Option<bool>,
+    pub topic_ideas: Option<bool>,
+    pub alert_window_start_hour: Option<u8>,
+    pub alert_window_end_hour: Option<u8>,
+    pub daily_review_cap: Option<u32>,
+    pub skill_learning_enabled: Option<bool>,
+    pub notify_enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutineTriggerKind {
+    #[default]
+    Interval,
+    Cron,
+    Webhook,
+    Manual,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutineSpec {
+    pub id: String,
+    pub agent_id: String,
+    pub name: String,
+    pub prompt: String,
+    pub trigger_kind: RoutineTriggerKind,
+    pub schedule: String,
+    pub check_script: Option<String>,
+    pub quiet_run: bool,
+    pub enabled: bool,
+    pub flow_targets: Vec<String>,
+    pub last_run_at_ms: Option<u64>,
+    pub last_status: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    #[default]
+    OpenAiCompatible,
+    Anthropic,
+    Gemini,
+    Ollama,
+    DeepSeek,
+    OpenRouter,
+    Fake,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderConfig {
+    pub id: String,
+    pub label: String,
+    pub kind: ProviderKind,
+    pub base_url: String,
+    pub default_model: String,
+    pub api_key_secret: Option<String>,
+    pub api_key_inline: Option<String>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum McpTransport {
+    #[default]
+    Http,
+    Stdio,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    pub id: String,
+    pub name: String,
+    pub transport: McpTransport,
+    pub url: Option<String>,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    pub env_keys: Vec<String>,
+    pub headers: HashMap<String, String>,
+    pub bearer_secret_key: Option<String>,
+    pub enabled: bool,
+    pub discovered_tools: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum McpGrantPreset {
+    #[default]
+    ReadOnly,
+    RequestWork,
+    ManageSelected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IncomingMcpGrant {
+    pub id: String,
+    pub client_name: String,
+    pub token_hash: Option<String>,
+    pub preset: McpGrantPreset,
+    pub allowed_agent_ids: Vec<String>,
+    pub allowed_workflow_ids: Vec<String>,
+    pub daily_call_limit: u32,
+    pub calls_used_today: u32,
+    pub revoked: bool,
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryKind {
+    Preference,
+    Person,
+    Routine,
+    Goal,
+    #[default]
+    Fact,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryScopeKind {
+    #[default]
+    GlobalUser,
+    Agent,
+    Channel,
+    Project,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryItem {
+    pub id: String,
+    pub content: String,
+    pub kind: MemoryKind,
+    pub scope: MemoryScopeKind,
+    pub scope_id: Option<String>,
+    pub weight: f64,
+    pub pinned: bool,
+    pub archived: bool,
+    pub created_at_ms: u64,
+    pub last_used_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryDraft {
+    pub id: Option<String>,
+    pub content: String,
+    #[serde(default)]
+    pub kind: MemoryKind,
+    #[serde(default)]
+    pub scope: MemoryScopeKind,
+    pub scope_id: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryBackendKind {
+    #[default]
+    LocalSqlite,
+    MarkdownVault,
+    McpAdapter,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryBackendConfig {
+    pub kind: MemoryBackendKind,
+    pub token_budget: u32,
+    pub min_similarity: f64,
+    pub vault_path: Option<String>,
+    pub mcp_server_id: Option<String>,
+}
+
+impl Default for MemoryBackendConfig {
+    fn default() -> Self {
+        Self {
+            kind: MemoryBackendKind::LocalSqlite,
+            token_budget: 800,
+            min_similarity: 0.2,
+            vault_path: None,
+            mcp_server_id: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextProviderView {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub priority: u32,
+    pub token_budget: u32,
+    pub config: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillView {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub source_root: String,
+    pub enabled: bool,
+    pub version: Option<String>,
+    pub agent_id: Option<String>,
+    pub references_count: u32,
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairedDeviceView {
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    pub paired_at_ms: u64,
+    pub last_seen_at_ms: u64,
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageRole {
+    User,
+    #[default]
+    Assistant,
+    System,
+    Tool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageView {
+    pub id: String,
+    pub conversation_id: String,
+    pub thread_id: String,
+    pub role: MessageRole,
+    pub sender_name: String,
+    pub sender_agent_id: Option<String>,
+    pub text: String,
+    pub blocks: Vec<crate::content_blocks::ContentBlock>,
+    pub created_at_ms: u64,
+}

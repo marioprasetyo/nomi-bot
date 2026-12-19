@@ -1,0 +1,27 @@
+[package]
+name = "nomibot-engine"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nomibot-core.workspace = true
+nomibot-storage.workspace = true
+nomibot-llm.workspace = true
+nomibot-plugins.workspace = true
+nomibot-agent.workspace = true
+nomibot-scout.workspace = true
+nomibot-host-gateway.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+fastrand.workspace = true
+reqwest.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+axum.workspace = true

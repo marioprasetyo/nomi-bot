@@ -1,0 +1,24 @@
+[package]
+name = "nomibot-llm"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nomibot-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+webpki-roots.workspace = true
+bytes.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+wiremock.workspace = true

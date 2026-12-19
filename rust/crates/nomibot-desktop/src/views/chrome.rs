@@ -1,0 +1,972 @@
+use gpui::{
+    div, prelude::*, px, AnyElement, Context, FontWeight, IntoElement, SharedString, Window,
+};
+use gpui_component::input::Input;
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::{Icon, IconName, Sizable, TitleBar};
+
+use crate::ds::blocks::{nv_crew_row, nv_crew_row_shaped, nv_mascot, nv_plan_card, CrewRowStatus};
+use crate::ds::shapes::resolve_agent_look;
+use crate::ds::primitives::segmented::{nv_segmented_option, nv_segmented_track};
+use crate::ds::primitives::{nv_badge, nv_button, NvBadgeTone, NvButtonSize, NvButtonVariant};
+use crate::ds::tokens::{
+    apply_nomi_theme, runtime_label, CrewId, NomiTokens, R_PILL, R_SM, TEXT_META,
+};
+use crate::state::{ComposerMode, CrewFilter, NavPage, RailTab};
+use crate::NomiBotApp;
+
+impl NomiBotApp {
+    pub fn render_titlebar(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = NomiTokens::for_mode(self.state.dark_mode);
+        let page_title = match self.state.active_page {
+            NavPage::Home => "Home".to_owned(),
+            NavPage::Chats => self
+                .state
+                .selected_agent()
+                .map(|a| a.agent.name.clone())
+                .unwrap_or_else(|| "Crew".into()),
+            NavPage::Channels => self
+                .state
+                .overview
+                .as_ref()
+                .and_then(|o| {
+                    o.channels
+                        .iter()
+                        .find(|c| Some(&c.id) == self.state.selected_channel_id.as_ref())
+                })
+                .map(|c| format!("# {}", c.name))
+                .unwrap_or_else(|| "Rooms".into()),
+            NavPage::Scout => "Scout".into(),
+            NavPage::Workflows => "Workflows".into(),
+            NavPage::Plugins => "Plugins Studio".into(),
+            NavPage::Host => "Remote Host".into(),
+            NavPage::DesignSystem => "Design System".into(),
+        };
+
+        TitleBar::new().bg(t.rail).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .justify_between()
+                .pr(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(TEXT_META))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text)
+                                .child("NomiBot"),
+                        )
+                        .child(div().text_size(px(TEXT_META)).text_color(t.text_3).child("·"))
+                        .child(
+                            div()
+                                .text_size(px(TEXT_META))
+                                .text_color(t.text_2)
+                                .truncate()
+                                .child(page_title),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("tb-host")
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(R_PILL))
+                        .bg(t.surface)
+                        .border_1()
+                        .border_color(t.border)
+                        .hover(|s| s.bg(t.surface_hover))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.active_page = NavPage::Host;
+                            this.state.refresh_all();
+                            cx.notify();
+                        }))
+                        .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(t.accent))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(t.text_2)
+                                .child(self.state.gateway_addr.clone()),
+                        ),
+                ),
+        )
+    }
+
+    pub fn render_spine(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = NomiTokens::for_mode(self.state.dark_mode);
+        let needs_count = self.state.needs_you_count();
+
+        let spine_btn = |id: &'static str, icon: IconName, active: bool, badge: Option<u32>| {
+            div()
+                .id(id)
+                .relative()
+                .w(px(36.0))
+                .h(px(36.0))
+                .rounded(px(R_SM))
+                .bg(if active {
+                    t.surface_2
+                } else {
+                    gpui::rgba(0x00000000).into()
+                })
+                .border_1()
+                .border_color(if active {
+                    t.border
+                } else {
+                    gpui::rgba(0x00000000).into()
+                })
+                .hover(|s| s.bg(t.surface_hover))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::new(icon)
+                        .size(px(17.0))
+                        .text_color(if active { t.text } else { t.text_3 }),
+                )
+                .when_some(badge.filter(|n| *n > 0), |d, n| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(2.0))
+                            .right(px(2.0))
+                            .min_w(px(15.0))
+                            .h(px(15.0))
+                            .px(px(3.0))
+                            .rounded(px(R_PILL))
+                            .bg(t.accent)
+                            .border_2()
+                            .border_color(t.rail)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .text_size(px(9.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(t.accent_ink)
+                                    .child(n.to_string()),
+                            ),
+                    )
+                })
+        };
+
+        let top = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .id("spine-brand")
+                    .w(px(36.0))
+                    .h(px(36.0))
+                    .rounded(px(10.0))
+                    .hover(|s| s.bg(t.surface_hover))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.active_page = NavPage::Home;
+                        cx.notify();
+                    }))
+                    .child(nv_mascot(CrewId::Nomi, 26.0)),
+            )
+            .child(
+                spine_btn("sp-home", IconName::LayoutDashboard, self.state.active_page == NavPage::Home, None)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.active_page = NavPage::Home;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                spine_btn("sp-chats", IconName::Inbox, self.state.active_page == NavPage::Chats, None)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.active_page = NavPage::Chats;
+                        this.state.rail_tab = RailTab::Crew;
+                        this.state.refresh_all();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                spine_btn("sp-rooms", IconName::Globe, self.state.active_page == NavPage::Channels, None)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.active_page = NavPage::Channels;
+                        this.state.refresh_all();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                spine_btn("sp-flows", IconName::GalleryVerticalEnd, self.state.active_page == NavPage::Workflows, None)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.active_page = NavPage::Workflows;
+                        this.state.refresh_all();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                spine_btn(
+                    "sp-scout",
+                    IconName::Bell,
+                    self.state.active_page == NavPage::Scout,
+                    (needs_count > 0).then_some(needs_count),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.active_page = NavPage::Scout;
+                    this.state.refresh_all();
+                    cx.notify();
+                })),
+            )
+            .child(
+                spine_btn("sp-plugins", IconName::Settings2, self.state.active_page == NavPage::Plugins, None)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.active_page = NavPage::Plugins;
+                        this.state.refresh_all();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                spine_btn("sp-ds", IconName::Palette, self.state.active_page == NavPage::DesignSystem, None)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.active_page = NavPage::DesignSystem;
+                        cx.notify();
+                    })),
+            );
+
+        let bottom = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                spine_btn("sp-search", IconName::Search, self.state.command_palette_open, None)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_command_palette(window, cx);
+                    })),
+            )
+            .child(
+                spine_btn(
+                    "sp-rail",
+                    if self.state.rail_open {
+                        IconName::PanelLeftClose
+                    } else {
+                        IconName::PanelLeftOpen
+                    },
+                    false,
+                    None,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.rail_open = !this.state.rail_open;
+                    cx.notify();
+                })),
+            )
+            .child(
+                spine_btn(
+                    "sp-theme",
+                    if self.state.dark_mode {
+                        IconName::Sun
+                    } else {
+                        IconName::Moon
+                    },
+                    false,
+                    None,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.state.dark_mode = !this.state.dark_mode;
+                    apply_nomi_theme(this.state.dark_mode, Some(window), cx);
+                    cx.notify();
+                })),
+            )
+            .child(
+                spine_btn("sp-host", IconName::SquareTerminal, self.state.active_page == NavPage::Host, None)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.active_page = NavPage::Host;
+                        this.state.refresh_all();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id("sp-user")
+                    .mt(px(4.0))
+                    .w(px(30.0))
+                    .h(px(30.0))
+                    .rounded(px(R_PILL))
+                    .bg(t.surface_2)
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .hover(|s| s.bg(t.surface_hover))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.inspector_open = !this.state.inspector_open;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text_2)
+                            .child("NB"),
+                    ),
+            );
+
+        div()
+            .h_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_between()
+            .child(top)
+            .child(bottom)
+            .into_any_element()
+    }
+
+    pub fn render_rail(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = NomiTokens::for_mode(self.state.dark_mode);
+        let agents = self.state.filtered_agents();
+        let channels = self.state.filtered_channels();
+        let unread_total = self.state.needs_you_count();
+
+        let top_seg = nv_segmented_track(&t)
+            .child(
+                nv_segmented_option(
+                    "rail-tab-crew",
+                    "Crew",
+                    Some(IconName::Bot),
+                    self.state.rail_tab == RailTab::Crew,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.rail_tab = RailTab::Crew;
+                    cx.notify();
+                })),
+            )
+            .child(
+                nv_segmented_option(
+                    "rail-tab-studio",
+                    "Studio",
+                    Some(IconName::Settings2),
+                    self.state.rail_tab == RailTab::Studio,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.rail_tab = RailTab::Studio;
+                    cx.notify();
+                })),
+            );
+
+        let search_row = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .rounded(px(R_PILL))
+                    .bg(t.bg)
+                    .border_1()
+                    .border_color(t.border)
+                    .px(px(8.0))
+                    .child(
+                        Input::new(&self.sidebar_search_input)
+                            .appearance(false)
+                            .cleanable(true)
+                            .xsmall()
+                            .prefix(
+                                Icon::new(IconName::Search)
+                                    .size(px(13.0))
+                                    .text_color(t.text_3),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("rail-add-crew")
+                    .w(px(30.0))
+                    .h(px(30.0))
+                    .flex_shrink_0()
+                    .rounded(px(R_PILL))
+                    .bg(t.surface)
+                    .border_1()
+                    .border_color(t.border)
+                    .hover(|s| s.bg(t.surface_hover).border_color(t.border_strong))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_new_crew_dialog(window, cx);
+                    }))
+                    .child(Icon::new(IconName::Plus).size(px(14.0)).text_color(t.text_2)),
+            );
+
+        let filter_tabs = div()
+            .flex()
+            .items_center()
+            .gap(px(14.0))
+            .px(px(4.0))
+            .border_b_1()
+            .border_color(t.border)
+            .child(
+                div()
+                    .id("rf-all")
+                    .pb(px(7.0))
+                    .border_b_2()
+                    .border_color(if self.state.crew_filter == CrewFilter::All {
+                        t.text
+                    } else {
+                        gpui::rgba(0x00000000).into()
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.crew_filter = CrewFilter::All;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(TEXT_META))
+                            .font_weight(if self.state.crew_filter == CrewFilter::All {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if self.state.crew_filter == CrewFilter::All {
+                                t.text
+                            } else {
+                                t.text_3
+                            })
+                            .child("All"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("rf-unread")
+                    .pb(px(7.0))
+                    .border_b_2()
+                    .border_color(if self.state.crew_filter == CrewFilter::Unread {
+                        t.text
+                    } else {
+                        gpui::rgba(0x00000000).into()
+                    })
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.crew_filter = CrewFilter::Unread;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(TEXT_META))
+                            .font_weight(if self.state.crew_filter == CrewFilter::Unread {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if self.state.crew_filter == CrewFilter::Unread {
+                                t.text
+                            } else {
+                                t.text_3
+                            })
+                            .child("Needs you"),
+                    )
+                    .when(unread_total > 0, |d| {
+                        d.child(
+                            div()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(R_PILL))
+                                .bg(t.surface_2)
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_2)
+                                .child(unread_total.to_string()),
+                        )
+                    }),
+            );
+
+        let mut list_content = div().flex().flex_col().gap(px(4.0)).py(px(8.0));
+
+        if self.state.rail_tab == RailTab::Crew {
+            let needs_agents: Vec<_> = agents
+                .iter()
+                .filter(|a| {
+                    a.pending_approvals > 0
+                        || matches!(
+                            a.phase,
+                            nomibot_core::AgentPhase::WaitingApproval
+                                | nomibot_core::AgentPhase::WaitingAnswer
+                        )
+                })
+                .cloned()
+                .collect();
+
+            if !needs_agents.is_empty() {
+                list_content = list_content.child(
+                    div()
+                        .px(px(6.0))
+                        .pt(px(2.0))
+                        .pb(px(4.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.text_3)
+                                .child("Needs you"),
+                        )
+                        .child(nv_badge(
+                            needs_agents.len().to_string(),
+                            NvBadgeTone::Warn,
+                            false,
+                            &t,
+                        )),
+                );
+                for a in needs_agents {
+                    let aid = a.agent.id.clone();
+                    let crew = CrewId::from_agent(&a.agent.id, &a.agent.avatar_seed);
+                    let (shape, tone) = resolve_agent_look(&a.agent.id, &a.agent.avatar_seed);
+                    let active = self.state.active_page == NavPage::Chats
+                        && self.state.selected_agent_id == aid;
+                    list_content = list_content.child(
+                        nv_crew_row_shaped(
+                            SharedString::from(format!("need-{aid}")),
+                            a.agent.name.clone(),
+                            Some(crew.role_hint()),
+                            a.agent.title.clone(),
+                            "Now",
+                            shape,
+                            tone,
+                            None,
+                            CrewRowStatus::NeedsYou,
+                            active,
+                            &t,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.selected_agent_id = aid.clone();
+                            this.state.selected_thread_id = None;
+                            this.state.active_page = NavPage::Chats;
+                            this.state.refresh_all();
+                            cx.notify();
+                        })),
+                    );
+                }
+            }
+
+            if !channels.is_empty() && self.state.crew_filter == CrewFilter::All {
+                list_content = list_content.child(
+                    div()
+                        .px(px(6.0))
+                        .pt(px(8.0))
+                        .pb(px(4.0))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text_3)
+                        .child("Project rooms"),
+                );
+                for ch in channels {
+                    let cid = ch.id.clone();
+                    let active = self.state.active_page == NavPage::Channels
+                        && self.state.selected_channel_id.as_deref() == Some(cid.as_str());
+                    let members = [CrewId::Nomi, CrewId::Koda, CrewId::Dana, CrewId::Sora];
+                    list_content = list_content.child(
+                        nv_crew_row(
+                            SharedString::from(format!("ch-{cid}")),
+                            ch.name.clone(),
+                            Some("Crew room"),
+                            format!(
+                                "Led by {}",
+                                ch.owner_agent_id.as_deref().unwrap_or("Nomi")
+                            ),
+                            "Live",
+                            CrewId::Nomi,
+                            Some(&members),
+                            CrewRowStatus::None,
+                            active,
+                            &t,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.selected_channel_id = Some(cid.clone());
+                            this.state.active_page = NavPage::Channels;
+                            this.state.refresh_all();
+                            cx.notify();
+                        })),
+                    );
+                }
+            }
+
+            list_content = list_content.child(
+                div()
+                    .px(px(6.0))
+                    .pt(px(10.0))
+                    .pb(px(4.0))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text_3)
+                    .child("Direct crew"),
+            );
+
+            for a in agents {
+                let aid = a.agent.id.clone();
+                let crew = CrewId::from_agent(&a.agent.id, &a.agent.avatar_seed);
+                let (shape, tone) = resolve_agent_look(&a.agent.id, &a.agent.avatar_seed);
+                let active = self.state.active_page == NavPage::Chats
+                    && self.state.selected_agent_id == aid;
+                let rt = runtime_label(a.agent.runtime_kind, a.agent.acp_flavor);
+                let status = if a.pending_approvals > 0
+                    || matches!(
+                        a.phase,
+                        nomibot_core::AgentPhase::WaitingApproval
+                            | nomibot_core::AgentPhase::WaitingAnswer
+                    ) {
+                    CrewRowStatus::NeedsYou
+                } else if matches!(
+                    a.phase,
+                    nomibot_core::AgentPhase::Thinking
+                        | nomibot_core::AgentPhase::CallingTool
+                        | nomibot_core::AgentPhase::WritingReply
+                ) {
+                    CrewRowStatus::Working
+                } else if a.queued_count > 0 {
+                    CrewRowStatus::Unread(a.queued_count)
+                } else {
+                    CrewRowStatus::None
+                };
+
+                list_content = list_content.child(
+                    nv_crew_row_shaped(
+                        SharedString::from(format!("crew-{aid}")),
+                        a.agent.name.clone(),
+                        Some(crew.role_hint()),
+                        format!("{rt} · {}", a.agent.model_id),
+                        "Ready",
+                        shape,
+                        tone,
+                        None,
+                        status,
+                        active,
+                        &t,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.selected_agent_id = aid.clone();
+                        this.state.selected_thread_id = None;
+                        this.state.active_page = NavPage::Chats;
+                        this.state.refresh_all();
+                        cx.notify();
+                    })),
+                );
+            }
+        } else {
+            let studio_links = [
+                (NavPage::Scout, IconName::Bell, "Scout & Routines", "Follow-ups & checks"),
+                (NavPage::Workflows, IconName::GalleryVerticalEnd, "Workflows", "Multi-agent DAGs"),
+                (NavPage::Plugins, IconName::Settings2, "Plugins Studio", "Tools, MCP, skills & memory"),
+                (NavPage::Host, IconName::SquareTerminal, "Remote Host", "Mobile companion pairing"),
+                (NavPage::DesignSystem, IconName::Palette, "Design System", "Nomi v4 component gallery"),
+            ];
+            for (page, icon, title, desc) in studio_links {
+                let active = self.state.active_page == page;
+                list_content = list_content.child(
+                    div()
+                        .id(SharedString::from(format!("studio-{title}")))
+                        .px(px(10.0))
+                        .py(px(9.0))
+                        .rounded(px(10.0))
+                        .bg(if active {
+                            t.surface
+                        } else {
+                            gpui::rgba(0x00000000).into()
+                        })
+                        .border_1()
+                        .border_color(if active {
+                            t.border
+                        } else {
+                            gpui::rgba(0x00000000).into()
+                        })
+                        .hover(|s| s.bg(t.surface_hover))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.active_page = page;
+                            this.state.refresh_all();
+                            cx.notify();
+                        }))
+                        .child(
+                            Icon::new(icon)
+                                .size(px(16.0))
+                                .flex_shrink_0()
+                                .text_color(if active { t.accent_text } else { t.text_3 }),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(t.text)
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(t.text_3)
+                                        .truncate()
+                                        .child(desc),
+                                ),
+                        ),
+                );
+            }
+        }
+
+        let agent_count = self
+            .state
+            .overview
+            .as_ref()
+            .map(|o| o.agents.len())
+            .unwrap_or(0);
+        let paired_count = self
+            .state
+            .host_status
+            .as_ref()
+            .map(|h| h.paired_devices.iter().filter(|d| !d.revoked).count())
+            .unwrap_or(0);
+
+        div()
+            .h_full()
+            .px(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(top_seg)
+            .child(search_row)
+            .when(self.state.rail_tab == RailTab::Crew, |d| d.child(filter_tabs))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(list_content),
+            )
+            .child(
+                nv_plan_card(
+                    "rail-host-card",
+                    "Local Host",
+                    "Manage",
+                    (agent_count.min(6) as f32) / 6.0,
+                    format!("{agent_count} crew online"),
+                    format!("{paired_count} mobile"),
+                    &t,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.active_page = NavPage::Host;
+                    this.state.refresh_all();
+                    cx.notify();
+                })),
+            )
+            .into_any_element()
+    }
+
+    pub fn render_composer_toolbars(
+        &self,
+        cta_label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, AnyElement) {
+        let t = NomiTokens::for_mode(self.state.dark_mode);
+        let model_label = self
+            .state
+            .selected_agent()
+            .map(|a| a.agent.model_id.clone())
+            .unwrap_or_else(|| "llama3.2".into());
+
+        let mode_chip = |id: &'static str, label: &'static str, mode: ComposerMode| {
+            let active = self.state.composer_mode == mode;
+            div()
+                .id(id)
+                .h(px(26.0))
+                .px(px(9.0))
+                .rounded(px(R_SM))
+                .bg(if active {
+                    t.surface_2
+                } else {
+                    gpui::rgba(0x00000000).into()
+                })
+                .border_1()
+                .border_color(if active {
+                    t.border_strong
+                } else {
+                    gpui::rgba(0x00000000).into()
+                })
+                .hover(|s| s.bg(t.surface_hover))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if active { t.text } else { t.text_3 })
+                        .child(label),
+                )
+        };
+
+        let left = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0()
+            .child(
+                nv_button(
+                    "cmp-attach",
+                    "Attach",
+                    NvButtonVariant::Secondary,
+                    NvButtonSize::Sm,
+                    Some(IconName::Plus),
+                    None,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.composer.update(cx, |s, cx| {
+                        s.insert("@", window, cx);
+                        s.focus(window, cx);
+                    });
+                })),
+            )
+            .child(
+                div()
+                    .p(px(2.0))
+                    .rounded(px(R_SM))
+                    .bg(t.bg)
+                    .border_1()
+                    .border_color(t.border)
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(mode_chip("cm-chat", "Chat", ComposerMode::Chat).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.state.composer_mode = ComposerMode::Chat;
+                            cx.notify();
+                        },
+                    )))
+                    .child(mode_chip("cm-plan", "Plan", ComposerMode::Plan).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.state.composer_mode = ComposerMode::Plan;
+                            cx.notify();
+                        },
+                    )))
+                    .child(mode_chip("cm-acp", "ACP", ComposerMode::Acp).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.state.composer_mode = ComposerMode::Acp;
+                            cx.notify();
+                        },
+                    ))),
+            )
+            .child(
+                div()
+                    .id("cmp-model")
+                    .px(px(8.0))
+                    .h(px(26.0))
+                    .rounded(px(R_SM))
+                    .hover(|s| s.bg(t.surface_hover))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.active_page = NavPage::Plugins;
+                        this.state.active_plugin_tab = crate::state::PluginTab::Providers;
+                        this.state.refresh_all();
+                        cx.notify();
+                    }))
+                    .child(
+                        Icon::new(IconName::Settings)
+                            .size(px(12.0))
+                            .text_color(t.text_3),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(t.text_2)
+                            .truncate()
+                            .child(model_label),
+                    ),
+            )
+            .into_any_element();
+
+        let right = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .id("cmp-skill-btn")
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .rounded(px(R_SM))
+                    .hover(|s| s.bg(t.surface_hover))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.composer.update(cx, |s, cx| {
+                            s.insert("$", window, cx);
+                            s.focus(window, cx);
+                        });
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text_3)
+                            .child("$"),
+                    ),
+            )
+            .child(
+                nv_button(
+                    "cmp-send",
+                    cta_label,
+                    NvButtonVariant::Primary,
+                    NvButtonSize::Sm,
+                    None,
+                    Some(IconName::ArrowUp),
+                    &t,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.submit_composer(window, cx);
+                })),
+            )
+            .into_any_element();
+
+        (left, right)
+    }
+}

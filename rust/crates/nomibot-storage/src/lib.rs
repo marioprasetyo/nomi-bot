@@ -1,0 +1,11 @@
+//! Local SQLite storage (WAL + FTS5 + vector BLOB hybrid recall + sandboxed agent tables).
+
+pub mod agent_tables;
+pub mod database;
+pub mod repo;
+pub mod vector;
+
+pub use agent_tables::{AgentTableSandbox, MAX_TABLE_BYTES, MAX_TABLE_ROWS};
+pub use database::{migrate, Storage, CURRENT_SCHEMA_VERSION};
+pub use repo::{hash_token, now_ms};
+pub use vector::{cosine_similarity, decode_embedding, encode_embedding, rrf_score};
