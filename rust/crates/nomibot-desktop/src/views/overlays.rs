@@ -2,13 +2,14 @@ use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, SharedString};
 use gpui_component::input::Input;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{Icon, IconName};
-use nomibot_core::AgentRuntimeKind;
+use nomibot_core::{AcpFlavor, AgentRuntimeKind};
 
 use crate::ds::blocks::nv_agent_shape;
 use crate::ds::shapes::{resolve_agent_look, AgentShapeName, AgentTone};
 use crate::ds::primitives::segmented::{nv_segmented_option, nv_segmented_track};
 use crate::ds::primitives::{
-    nv_button, nv_dialog_overlay, nv_toast, NvButtonSize, NvButtonVariant, NvToastKind,
+    nv_button, nv_choice_chip, nv_dialog_overlay, nv_toast, NvButtonSize, NvButtonVariant,
+    NvToastKind,
 };
 use crate::ds::shells::command_palette::nv_command_group_label;
 use crate::ds::shells::nv_command_palette;
@@ -172,6 +173,60 @@ impl NomiBotApp {
                                 .text_size(px(TEXT_META))
                                 .text_color(t.text_3)
                                 .child("Show or hide the right-side build & host console"),
+                        ),
+                );
+            }
+            if q.is_empty()
+                || "subscription".contains(&q)
+                || "claude".contains(&q)
+                || "gemini".contains(&q)
+                || "gpt".contains(&q)
+                || "codex".contains(&q)
+                || "provider".contains(&q)
+            {
+                results = results.child(
+                    div()
+                        .id("cmd-act-providers")
+                        .mx(px(8.0))
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(R_SM))
+                        .hover(|s| s.bg(t.surface_hover))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.active_page = NavPage::Plugins;
+                            this.state.active_plugin_tab = crate::state::PluginTab::Providers;
+                            this.state.command_palette_open = false;
+                            this.state.refresh_cli_subscriptions();
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    Icon::new(IconName::Settings)
+                                        .size(px(15.0))
+                                        .text_color(t.text_3),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(TEXT_CONTROL))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(t.text)
+                                        .child("Connect Subscriptions & Providers"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(TEXT_META))
+                                .text_color(t.text_3)
+                                .child("Claude, ChatGPT/Codex, Gemini & API keys"),
                         ),
                 );
             }
@@ -453,6 +508,45 @@ impl NomiBotApp {
                         .child(div().text_size(px(TEXT_META)).font_weight(FontWeight::MEDIUM).text_color(t.text_2).child("Runtime"))
                         .child(runtime_seg),
                 )
+                .when(self.state.new_crew_runtime == AgentRuntimeKind::AcpCli, |d| {
+                    let flavors = [
+                        (AcpFlavor::ClaudeCode, "Claude Code"),
+                        (AcpFlavor::Codex, "Codex CLI"),
+                        (AcpFlavor::GeminiCli, "Gemini CLI"),
+                        (AcpFlavor::OpenCode, "OpenCode"),
+                        (AcpFlavor::Cursor, "Cursor CLI"),
+                    ];
+                    let mut row = div().flex().flex_wrap().gap(px(6.0));
+                    for (fl, label) in flavors {
+                        row = row.child(
+                            nv_choice_chip(
+                                SharedString::from(format!("nc-fl-{label}")),
+                                label,
+                                None,
+                                self.state.new_crew_acp_flavor == fl,
+                                &t,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state.new_crew_acp_flavor = fl;
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_META))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text_2)
+                                    .child("Subscription CLI"),
+                            )
+                            .child(row),
+                    )
+                })
                 .child(
                     div()
                         .flex()

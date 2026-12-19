@@ -1,21 +1,20 @@
 use gpui::{div, prelude::*, px, ClipboardItem, Context, FontWeight, IntoElement, SharedString};
 use gpui_component::input::Input;
-use gpui_component::scroll::ScrollableElement;
 use gpui_component::IconName;
-use nomibot_core::{Command, MemoryDraft, MemoryKind, MemoryScopeKind};
+use nomibot_core::{Command, MemoryDraft, MemoryKind, MemoryScopeKind, ProviderKind};
 
 use crate::ds::blocks::{nv_setting_row, nv_state_banner, NvStateKind};
 use crate::ds::primitives::segmented::{nv_segmented_option, nv_segmented_track};
 use crate::ds::primitives::{
-    nv_badge, nv_button, nv_card, NvBadgeTone, NvButtonSize, NvButtonVariant, NvCardElevation,
-    NvCardPadding,
+    nv_badge, nv_button, nv_card, nv_choice_chip, NvBadgeTone, NvButtonSize, NvButtonVariant,
+    NvCardElevation, NvCardPadding,
 };
-use crate::ds::shells::nv_top_bar;
+use crate::ds::shells::{nv_scroll_y, nv_top_bar};
 use crate::ds::tokens::{
     grant_preset_label, memory_backend_label, provider_kind_label, tool_kind_label, NomiTokens,
     TEXT_META,
 };
-use crate::state::PluginTab;
+use crate::state::{provider_preset_defaults, PluginTab};
 use crate::NomiBotApp;
 
 impl NomiBotApp {
@@ -65,7 +64,7 @@ impl NomiBotApp {
         let mut body = div()
             .w_full()
             .max_w(px(860.0))
-            .mx_auto()
+            .flex_shrink_0()
             .px(px(32.0))
             .py(px(28.0))
             .flex()
@@ -255,6 +254,266 @@ impl NomiBotApp {
                 }
             }
             PluginTab::Providers => {
+                body = body.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text)
+                                        .child("Subscription accounts"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(TEXT_META))
+                                        .text_color(t.text_3)
+                                        .child("Connect Claude Pro/Max, ChatGPT Plus/Pro, or Gemini through their official CLIs."),
+                                ),
+                        )
+                        .child(
+                            nv_button(
+                                "pl-sub-refresh",
+                                "Refresh",
+                                NvButtonVariant::Ghost,
+                                NvButtonSize::Sm,
+                                None,
+                                None,
+                                &t,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.refresh_cli_subscriptions();
+                                cx.notify();
+                            })),
+                        ),
+                );
+
+                let subs = self.state.cli_subscriptions.clone();
+                let mut sub_card = nv_card(NvCardElevation::Flat, NvCardPadding::None, &t)
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden();
+                let sub_last = subs.len().saturating_sub(1);
+                for (i, sub) in subs.into_iter().enumerate() {
+                    let installed = sub.binary_path.is_some();
+                    let ready = installed && sub.authenticated;
+                    let (badge_text, badge_tone) = if ready {
+                        ("Ready", NvBadgeTone::Accent)
+                    } else if installed {
+                        ("Sign in", NvBadgeTone::Warn)
+                    } else {
+                        ("Not installed", NvBadgeTone::Neutral)
+                    };
+                    let detail = if let Some(path) = &sub.binary_path {
+                        match &sub.version {
+                            Some(ver) => format!("{ver} · {}", path.display()),
+                            None => format!("{} · {}", sub.spec.plan_hint, path.display()),
+                        }
+                    } else {
+                        format!("Install: {}", sub.spec.install_hint)
+                    };
+                    let flavor = sub.spec.flavor;
+                    let login_cmd = sub.spec.login_cmd;
+                    let install_hint = sub.spec.install_hint;
+
+                    let actions = if installed {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(nv_badge(badge_text, badge_tone, ready, &t))
+                            .child(
+                                nv_button(
+                                    SharedString::from(format!("sub-login-{}", sub.spec.binary)),
+                                    "Sign in",
+                                    NvButtonVariant::Secondary,
+                                    NvButtonSize::Sm,
+                                    None,
+                                    None,
+                                    &t,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.state.launch_cli_login(login_cmd);
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                nv_button(
+                                    SharedString::from(format!("sub-use-{}", sub.spec.binary)),
+                                    "Use with Crew",
+                                    if ready {
+                                        NvButtonVariant::Primary
+                                    } else {
+                                        NvButtonVariant::Ghost
+                                    },
+                                    NvButtonSize::Sm,
+                                    None,
+                                    None,
+                                    &t,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.state.connect_subscription_crew(flavor);
+                                    cx.notify();
+                                })),
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(nv_badge(badge_text, badge_tone, false, &t))
+                            .child(
+                                nv_button(
+                                    SharedString::from(format!("sub-copy-{}", sub.spec.binary)),
+                                    "Copy install",
+                                    NvButtonVariant::Secondary,
+                                    NvButtonSize::Sm,
+                                    Some(IconName::Copy),
+                                    None,
+                                    &t,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        install_hint.to_owned(),
+                                    ));
+                                    this.state.toast_message =
+                                        Some(format!("Copied `{install_hint}`"));
+                                    cx.notify();
+                                })),
+                            )
+                            .into_any_element()
+                    };
+
+                    sub_card = sub_card.child(nv_setting_row(
+                        sub.spec.label,
+                        Some(detail.into()),
+                        actions,
+                        i == sub_last,
+                        &t,
+                    ));
+                }
+                body = body.child(sub_card);
+
+                let active_preset = self.state.selected_provider_preset;
+                let preset_info = provider_preset_defaults(active_preset);
+                let preset_choices = [
+                    (ProviderKind::Anthropic, "Anthropic"),
+                    (ProviderKind::OpenAiCompatible, "OpenAI"),
+                    (ProviderKind::Gemini, "Gemini"),
+                    (ProviderKind::OpenRouter, "OpenRouter"),
+                    (ProviderKind::DeepSeek, "DeepSeek"),
+                    (ProviderKind::Ollama, "Ollama"),
+                ];
+                let mut preset_row = div().flex().flex_wrap().gap(px(6.0));
+                for (kind, label) in preset_choices {
+                    preset_row = preset_row.child(
+                        nv_choice_chip(
+                            SharedString::from(format!("pr-preset-{label}")),
+                            label,
+                            None,
+                            active_preset == kind,
+                            &t,
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.state.selected_provider_preset = kind;
+                            let info = provider_preset_defaults(kind);
+                            this.provider_model_input
+                                .update(cx, |s, cx| s.set_value(info.default_model, window, cx));
+                            cx.notify();
+                        })),
+                    );
+                }
+
+                body = body
+                    .child(
+                        div()
+                            .pt(px(8.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.text)
+                                    .child("Direct API providers"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_META))
+                                    .text_color(t.text_3)
+                                    .child("Separate pay-as-you-go API keys or local Ollama. Keys stay in the in-memory secret store and are never written to SQLite."),
+                            ),
+                    )
+                    .child(
+                        nv_card(NvCardElevation::Flat, NvCardPadding::Md, &t)
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .child(preset_row)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .w(px(220.0))
+                                            .child(Input::new(&self.provider_model_input)),
+                                    )
+                                    .when(preset_info.secret_key.is_some(), |d| {
+                                        d.child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(Input::new(&self.provider_key_input)),
+                                        )
+                                    })
+                                    .child(
+                                        nv_button(
+                                            "pl-save-provider",
+                                            "Save provider",
+                                            NvButtonVariant::Primary,
+                                            NvButtonSize::Sm,
+                                            Some(IconName::Check),
+                                            None,
+                                            &t,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            let kind = this.state.selected_provider_preset;
+                                            let model = this
+                                                .provider_model_input
+                                                .read(cx)
+                                                .value()
+                                                .to_string();
+                                            let key = this
+                                                .provider_key_input
+                                                .read(cx)
+                                                .value()
+                                                .to_string();
+                                            this.state.save_api_provider(kind, &model, &key);
+                                            this.provider_key_input
+                                                .update(cx, |s, cx| s.set_value("", window, cx));
+                                            cx.notify();
+                                        })),
+                                    ),
+                            ),
+                    );
+
                 let providers = plugins.map(|p| p.providers).unwrap_or_default();
                 if providers.is_empty() {
                     body = body.child(nv_state_banner(
@@ -265,13 +524,40 @@ impl NomiBotApp {
                         &t,
                     ));
                 } else {
-                    let mut list = nv_card(NvCardElevation::Flat, NvCardPadding::None, &t).overflow_hidden();
+                    let mut list = nv_card(NvCardElevation::Flat, NvCardPadding::None, &t)
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden();
                     let last = providers.len().saturating_sub(1);
                     for (i, pr) in providers.into_iter().enumerate() {
+                        let connected = match pr.api_key_secret.as_deref() {
+                            Some(k) => self.state.engine.has_provider_secret(k),
+                            None => true,
+                        };
                         list = list.child(nv_setting_row(
                             pr.label,
                             Some(format!("{} · {}", pr.default_model, pr.base_url).into()),
-                            nv_badge(provider_kind_label(pr.kind), NvBadgeTone::Neutral, false, &t)
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(nv_badge(
+                                    if connected { "Connected" } else { "API key needed" },
+                                    if connected {
+                                        NvBadgeTone::Accent
+                                    } else {
+                                        NvBadgeTone::Warn
+                                    },
+                                    connected,
+                                    &t,
+                                ))
+                                .child(nv_badge(
+                                    provider_kind_label(pr.kind),
+                                    NvBadgeTone::Neutral,
+                                    false,
+                                    &t,
+                                ))
                                 .into_any_element(),
                             i == last,
                             &t,
@@ -403,7 +689,7 @@ impl NomiBotApp {
             .flex()
             .flex_col()
             .child(topbar)
-            .child(div().flex_1().min_h_0().overflow_y_scrollbar().child(body))
+            .child(nv_scroll_y("plugins-scroll", &self.plugins_scroll, body))
     }
 
     pub fn submit_memory(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {

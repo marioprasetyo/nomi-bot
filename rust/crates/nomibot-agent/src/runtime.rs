@@ -1,10 +1,11 @@
 use async_trait::async_trait;
 use nomibot_core::*;
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::broadcast;
 
@@ -51,10 +52,575 @@ pub trait AgentRuntime: Send + Sync {
     async fn run_turn(&self, input: TurnInput) -> Result<TurnOutcome, CoreError>;
 }
 
-/// External ACP / CLI subprocess runtime (Claude Code, Codex, Gemini CLI, OpenCode, Cursor, Cline, Grok, custom ACP).
-///
-/// Speaks newline-delimited JSON-RPC over stdio (`initialize`, `session/new`, `session/prompt`),
-/// folding streaming `session/update` and child sub-agent updates into unified `LiveNotification` events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CliProtocol {
+    ClaudeStreamJson,
+    CodexJsonl,
+    GeminiStreamJson,
+    OpenCodeJson,
+    AcpJsonRpc,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliInvocation {
+    pub protocol: CliProtocol,
+    pub bin: String,
+    pub args: Vec<String>,
+    pub stdin_payload: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliStreamEvent {
+    TextDelta(String),
+    ThinkingDelta(String),
+    FallbackText(String),
+    SubagentUpdate {
+        id: String,
+        title: String,
+        step: Option<String>,
+    },
+    Done,
+    Error(String),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CliSubscriptionSpec {
+    pub flavor: AcpFlavor,
+    pub label: &'static str,
+    pub plan_hint: &'static str,
+    pub binary: &'static str,
+    pub install_hint: &'static str,
+    pub login_cmd: &'static str,
+    pub default_model: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub struct CliSubscriptionStatus {
+    pub spec: &'static CliSubscriptionSpec,
+    pub binary_path: Option<PathBuf>,
+    pub version: Option<String>,
+    pub authenticated: bool,
+}
+
+const SUBSCRIPTION_SPECS: &[CliSubscriptionSpec] = &[
+    CliSubscriptionSpec {
+        flavor: AcpFlavor::ClaudeCode,
+        label: "Claude (Pro / Max)",
+        plan_hint: "Official Claude Code CLI using your Claude subscription",
+        binary: "claude",
+        install_hint: "npm install -g @anthropic-ai/claude-code",
+        login_cmd: "claude",
+        default_model: "sonnet",
+    },
+    CliSubscriptionSpec {
+        flavor: AcpFlavor::Codex,
+        label: "ChatGPT / Codex (Plus / Pro)",
+        plan_hint: "Official OpenAI Codex CLI using your ChatGPT account",
+        binary: "codex",
+        install_hint: "npm install -g @openai/codex",
+        login_cmd: "codex login",
+        default_model: "gpt-5",
+    },
+    CliSubscriptionSpec {
+        flavor: AcpFlavor::GeminiCli,
+        label: "Gemini (Google Account)",
+        plan_hint: "Official Gemini CLI signed in with your Google account",
+        binary: "gemini",
+        install_hint: "npm install -g @google/gemini-cli",
+        login_cmd: "gemini",
+        default_model: "gemini-2.5-pro",
+    },
+    CliSubscriptionSpec {
+        flavor: AcpFlavor::OpenCode,
+        label: "OpenCode",
+        plan_hint: "OpenCode CLI with connected subscription or provider accounts",
+        binary: "opencode",
+        install_hint: "npm install -g opencode-ai",
+        login_cmd: "opencode auth login",
+        default_model: "default",
+    },
+];
+
+pub fn subscription_specs() -> &'static [CliSubscriptionSpec] {
+    SUBSCRIPTION_SPECS
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+fn is_executable(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+pub fn resolve_binary_path(bin: &str) -> Option<PathBuf> {
+    let direct = PathBuf::from(bin);
+    if direct.components().count() > 1 && is_executable(&direct) {
+        return Some(direct);
+    }
+
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(path_var) = std::env::var_os("PATH") {
+        search_dirs.extend(std::env::split_paths(&path_var));
+    }
+    for extra in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+        search_dirs.push(PathBuf::from(extra));
+    }
+    if let Some(home) = home_dir() {
+        search_dirs.push(home.join(".npm-global/bin"));
+        search_dirs.push(home.join(".local/bin"));
+        search_dirs.push(home.join(".cargo/bin"));
+    }
+
+    for dir in search_dirs {
+        let candidate = dir.join(bin);
+        if is_executable(&candidate) {
+            return Some(candidate);
+        }
+        #[cfg(windows)]
+        {
+            for ext in ["cmd", "exe", "bat"] {
+                let win_candidate = dir.join(format!("{bin}.{ext}"));
+                if is_executable(&win_candidate) {
+                    return Some(win_candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn has_non_empty_env(name: &str) -> bool {
+    std::env::var(name)
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
+}
+
+fn json_file_has_key(path: &Path, key: &str) -> bool {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    val.get(key).is_some_and(|v| !v.is_null())
+}
+
+fn detect_authenticated(flavor: AcpFlavor) -> bool {
+    let home = home_dir();
+    match flavor {
+        AcpFlavor::ClaudeCode => {
+            has_non_empty_env("ANTHROPIC_API_KEY")
+                || home.as_ref().is_some_and(|h| {
+                    h.join(".claude/.credentials.json").is_file()
+                        || json_file_has_key(&h.join(".claude.json"), "oauthAccount")
+                })
+        }
+        AcpFlavor::Codex => {
+            has_non_empty_env("OPENAI_API_KEY")
+                || home
+                    .as_ref()
+                    .is_some_and(|h| h.join(".codex/auth.json").is_file())
+        }
+        AcpFlavor::GeminiCli => {
+            has_non_empty_env("GEMINI_API_KEY")
+                || home.as_ref().is_some_and(|h| {
+                    h.join(".gemini/oauth_creds.json").is_file()
+                        || h.join(".gemini/google_accounts.json").is_file()
+                })
+        }
+        AcpFlavor::OpenCode => home
+            .as_ref()
+            .is_some_and(|h| h.join(".local/share/opencode/auth.json").is_file()),
+        _ => false,
+    }
+}
+
+fn probe_cli_version(path: &Path) -> Option<String> {
+    let output = std::process::Command::new(path)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().next()?.trim();
+    if line.is_empty() {
+        None
+    } else {
+        Some(line.to_owned())
+    }
+}
+
+pub fn detect_cli_subscriptions() -> Vec<CliSubscriptionStatus> {
+    SUBSCRIPTION_SPECS
+        .iter()
+        .map(|spec| {
+            let binary_path = resolve_binary_path(spec.binary);
+            let version = binary_path.as_deref().and_then(probe_cli_version);
+            let authenticated = detect_authenticated(spec.flavor);
+            CliSubscriptionStatus {
+                spec,
+                binary_path,
+                version,
+                authenticated,
+            }
+        })
+        .collect()
+}
+
+pub fn build_cli_invocation(
+    flavor: AcpFlavor,
+    custom_command: Option<&str>,
+    prompt: &str,
+    cwd: &str,
+    model: &str,
+) -> CliInvocation {
+    if let Some(custom) = custom_command.filter(|s| !s.trim().is_empty()) {
+        let parts: Vec<&str> = custom.split_whitespace().collect();
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "session/prompt",
+            "params": {
+                "cwd": cwd,
+                "prompt": prompt,
+                "model": model,
+            }
+        });
+        return CliInvocation {
+            protocol: CliProtocol::AcpJsonRpc,
+            bin: parts[0].to_owned(),
+            args: parts[1..].iter().map(|s| (*s).to_owned()).collect(),
+            stdin_payload: Some(format!("{req}\n")),
+        };
+    }
+
+    match flavor {
+        AcpFlavor::ClaudeCode => {
+            let mut args = vec![
+                "-p".to_owned(),
+                "--verbose".to_owned(),
+                "--output-format".to_owned(),
+                "stream-json".to_owned(),
+                "--include-partial-messages".to_owned(),
+            ];
+            if !model.trim().is_empty() && model != "default" {
+                args.push("--model".to_owned());
+                args.push(model.to_owned());
+            }
+            args.push(prompt.to_owned());
+            CliInvocation {
+                protocol: CliProtocol::ClaudeStreamJson,
+                bin: "claude".to_owned(),
+                args,
+                stdin_payload: None,
+            }
+        }
+        AcpFlavor::Codex => {
+            let mut args = vec!["exec".to_owned(), "--json".to_owned()];
+            if !model.trim().is_empty() && model != "default" {
+                args.push("--model".to_owned());
+                args.push(model.to_owned());
+            }
+            args.push(prompt.to_owned());
+            CliInvocation {
+                protocol: CliProtocol::CodexJsonl,
+                bin: "codex".to_owned(),
+                args,
+                stdin_payload: None,
+            }
+        }
+        AcpFlavor::GeminiCli => {
+            let mut args = vec![
+                "-p".to_owned(),
+                prompt.to_owned(),
+                "--output-format".to_owned(),
+                "stream-json".to_owned(),
+            ];
+            if !model.trim().is_empty() && model != "default" {
+                args.push("-m".to_owned());
+                args.push(model.to_owned());
+            }
+            CliInvocation {
+                protocol: CliProtocol::GeminiStreamJson,
+                bin: "gemini".to_owned(),
+                args,
+                stdin_payload: None,
+            }
+        }
+        AcpFlavor::OpenCode => CliInvocation {
+            protocol: CliProtocol::OpenCodeJson,
+            bin: "opencode".to_owned(),
+            args: vec![
+                "run".to_owned(),
+                "--format".to_owned(),
+                "json".to_owned(),
+                prompt.to_owned(),
+            ],
+            stdin_payload: None,
+        },
+        other => {
+            let (bin, args) = AcpCliRuntime::default_command_for(other);
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session/prompt",
+                "params": {
+                    "cwd": cwd,
+                    "prompt": prompt,
+                    "model": model,
+                }
+            });
+            CliInvocation {
+                protocol: CliProtocol::AcpJsonRpc,
+                bin: bin.to_owned(),
+                args: args.iter().map(|s| (*s).to_owned()).collect(),
+                stdin_payload: Some(format!("{req}\n")),
+            }
+        }
+    }
+}
+
+pub fn parse_cli_stream_line(protocol: CliProtocol, raw: &str) -> Option<CliStreamEvent> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+        return match protocol {
+            CliProtocol::AcpJsonRpc => Some(CliStreamEvent::TextDelta(format!("{raw}\n"))),
+            _ => None,
+        };
+    };
+
+    match protocol {
+        CliProtocol::ClaudeStreamJson => {
+            let kind = msg.get("type").and_then(Value::as_str)?;
+            match kind {
+                "stream_event" => {
+                    let event = msg.get("event")?;
+                    if event.get("type").and_then(Value::as_str) == Some("content_block_delta") {
+                        let delta = event.get("delta")?;
+                        match delta.get("type").and_then(Value::as_str) {
+                            Some("text_delta") => delta
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .map(|s| CliStreamEvent::TextDelta(s.to_owned())),
+                            Some("thinking_delta") => delta
+                                .get("thinking")
+                                .and_then(Value::as_str)
+                                .map(|s| CliStreamEvent::ThinkingDelta(s.to_owned())),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                }
+                "assistant" => {
+                    let blocks = msg.get("message")?.get("content")?.as_array()?;
+                    let mut text = String::new();
+                    for b in blocks {
+                        if b.get("type").and_then(Value::as_str) == Some("text") {
+                            if let Some(t) = b.get("text").and_then(Value::as_str) {
+                                text.push_str(t);
+                            }
+                        }
+                    }
+                    if text.is_empty() {
+                        None
+                    } else {
+                        Some(CliStreamEvent::FallbackText(text))
+                    }
+                }
+                "result" => {
+                    let is_err = msg.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+                    if is_err {
+                        let err_msg = msg
+                            .get("result")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Claude Code returned an error.");
+                        Some(CliStreamEvent::Error(err_msg.to_owned()))
+                    } else {
+                        Some(CliStreamEvent::Done)
+                    }
+                }
+                _ => None,
+            }
+        }
+        CliProtocol::CodexJsonl => {
+            let kind = msg.get("type").and_then(Value::as_str)?;
+            match kind {
+                "item.updated" => {
+                    let item = msg.get("item")?;
+                    if item.get("type").and_then(Value::as_str) == Some("agent_message") {
+                        item.get("delta")
+                            .and_then(Value::as_str)
+                            .map(|s| CliStreamEvent::TextDelta(s.to_owned()))
+                    } else {
+                        None
+                    }
+                }
+                "item.completed" => {
+                    let item = msg.get("item")?;
+                    if item.get("type").and_then(Value::as_str) == Some("agent_message") {
+                        item.get("text")
+                            .and_then(Value::as_str)
+                            .map(|s| CliStreamEvent::FallbackText(s.to_owned()))
+                    } else {
+                        None
+                    }
+                }
+                "error" | "turn.failed" => {
+                    let message = msg
+                        .get("message")
+                        .or_else(|| msg.get("error").and_then(|e| e.get("message")))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Codex CLI failed to complete the turn.");
+                    Some(CliStreamEvent::Error(message.to_owned()))
+                }
+                _ => None,
+            }
+        }
+        CliProtocol::GeminiStreamJson => {
+            let kind = msg.get("type").and_then(Value::as_str)?;
+            match kind {
+                "message" => {
+                    let role = msg.get("role").and_then(Value::as_str).unwrap_or("assistant");
+                    if role != "assistant" && role != "model" {
+                        return None;
+                    }
+                    let content = msg.get("content").and_then(Value::as_str)?;
+                    if msg.get("delta").and_then(Value::as_bool).unwrap_or(false) {
+                        Some(CliStreamEvent::TextDelta(content.to_owned()))
+                    } else {
+                        Some(CliStreamEvent::FallbackText(content.to_owned()))
+                    }
+                }
+                "result" => {
+                    if msg.get("status").and_then(Value::as_str) == Some("error") {
+                        let err = msg
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Gemini CLI returned an error.");
+                        Some(CliStreamEvent::Error(err.to_owned()))
+                    } else {
+                        Some(CliStreamEvent::Done)
+                    }
+                }
+                "error" => {
+                    let err = msg
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Gemini CLI error.");
+                    Some(CliStreamEvent::Error(err.to_owned()))
+                }
+                _ => None,
+            }
+        }
+        CliProtocol::OpenCodeJson => {
+            let kind = msg.get("type").and_then(Value::as_str)?;
+            match kind {
+                "text" => msg
+                    .get("part")
+                    .and_then(|p| p.get("text"))
+                    .or_else(|| msg.get("text"))
+                    .and_then(Value::as_str)
+                    .map(|s| CliStreamEvent::TextDelta(s.to_owned())),
+                "error" => {
+                    let err = msg
+                        .get("error")
+                        .and_then(|e| e.get("message").or(Some(e)))
+                        .and_then(Value::as_str)
+                        .unwrap_or("OpenCode CLI error.");
+                    Some(CliStreamEvent::Error(err.to_owned()))
+                }
+                _ => None,
+            }
+        }
+        CliProtocol::AcpJsonRpc => {
+            if let Some(method) = msg.get("method").and_then(Value::as_str) {
+                let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+                match method {
+                    "session/update" => params
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(|s| CliStreamEvent::TextDelta(s.to_owned())),
+                    "opencode/session/child_update" | "turn/subagents/updated" => {
+                        Some(CliStreamEvent::SubagentUpdate {
+                            id: params
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("sub")
+                                .to_owned(),
+                            title: params
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .unwrap_or("Sub-agent")
+                                .to_owned(),
+                            step: params
+                                .get("step")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
+                        })
+                    }
+                    _ => None,
+                }
+            } else if msg.get("id").is_some() {
+                if let Some(err) = msg.get("error") {
+                    Some(CliStreamEvent::Error(format!("ACP agent error: {err}")))
+                } else {
+                    if let Some(txt) = msg
+                        .get("result")
+                        .and_then(|r| r.get("text"))
+                        .and_then(Value::as_str)
+                    {
+                        return Some(CliStreamEvent::FallbackText(txt.to_owned()));
+                    }
+                    Some(CliStreamEvent::Done)
+                }
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn friendly_cli_error(flavor: AcpFlavor, raw_err: &str) -> String {
+    let lower = raw_err.to_lowercase();
+    let login_cmd = SUBSCRIPTION_SPECS
+        .iter()
+        .find(|s| s.flavor == flavor)
+        .map(|s| s.login_cmd)
+        .unwrap_or("the CLI login command");
+    if lower.contains("not logged in")
+        || lower.contains("login")
+        || lower.contains("unauthorized")
+        || lower.contains("authentication")
+        || lower.contains("api key")
+        || lower.contains("credentials")
+    {
+        return format!("Sign in required. Run `{login_cmd}` in your terminal or click Sign in under Plugins → Providers.");
+    }
+    raw_err.trim().to_owned()
+}
+
 pub struct AcpCliRuntime {
     live_tx: broadcast::Sender<LiveNotification>,
 }
@@ -66,10 +632,10 @@ impl AcpCliRuntime {
 
     pub fn default_command_for(flavor: AcpFlavor) -> (&'static str, &'static [&'static str]) {
         match flavor {
-            AcpFlavor::ClaudeCode => ("claude", &["--acp"]),
-            AcpFlavor::Codex => ("codex", &["app-server"]),
-            AcpFlavor::GeminiCli => ("gemini", &["--acp"]),
-            AcpFlavor::OpenCode => ("opencode", &["acp"]),
+            AcpFlavor::ClaudeCode => ("claude", &["-p", "--output-format", "stream-json"]),
+            AcpFlavor::Codex => ("codex", &["exec", "--json"]),
+            AcpFlavor::GeminiCli => ("gemini", &["--output-format", "stream-json"]),
+            AcpFlavor::OpenCode => ("opencode", &["run", "--format", "json"]),
             AcpFlavor::Cursor => ("cursor-agent", &["acp"]),
             AcpFlavor::Cline => ("cline", &["--acp"]),
             AcpFlavor::Grok => ("grok", &["--acp"]),
@@ -82,17 +648,16 @@ impl AcpCliRuntime {
 impl AgentRuntime for AcpCliRuntime {
     async fn run_turn(&self, input: TurnInput) -> Result<TurnOutcome, CoreError> {
         let flavor = input.agent.acp_flavor.unwrap_or(AcpFlavor::Generic);
-        let (default_bin, default_args) = Self::default_command_for(flavor);
+        let invocation = build_cli_invocation(
+            flavor,
+            input.agent.acp_command.as_deref(),
+            &input.user_text,
+            &input.agent.workspace_dir,
+            &input.agent.model_id,
+        );
 
-        let (bin, args): (String, Vec<String>) = if let Some(custom) = input.agent.acp_command.as_deref().filter(|s| !s.trim().is_empty()) {
-            let parts: Vec<&str> = custom.split_whitespace().collect();
-            (
-                parts[0].to_owned(),
-                parts[1..].iter().map(|s| (*s).to_owned()).collect(),
-            )
-        } else {
-            (default_bin.to_owned(), default_args.iter().map(|s| (*s).to_owned()).collect())
-        };
+        let resolved_bin = resolve_binary_path(&invocation.bin)
+            .unwrap_or_else(|| PathBuf::from(&invocation.bin));
 
         let _ = std::fs::create_dir_all(&input.agent.workspace_dir);
         let _ = self.live_tx.send(LiveNotification::AgentPhaseChanged {
@@ -100,41 +665,56 @@ impl AgentRuntime for AcpCliRuntime {
             conversation_id: input.conversation_id.clone(),
             thread_id: input.thread_id.clone(),
             phase: AgentPhase::Thinking,
-            detail: Some(format!("ACP ({bin})")),
+            detail: Some(format!("CLI ({})", invocation.bin)),
         });
 
-        let mut child = Command::new(&bin)
-            .args(&args)
+        let mut cmd = Command::new(&resolved_bin);
+        cmd.args(&invocation.args)
             .current_dir(&input.agent.workspace_dir)
-            .stdin(Stdio::piped())
+            .stdin(if invocation.stdin_payload.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| CoreError::runtime(format!("Could not start ACP CLI '{bin}': {e}"), false))?;
+            .stderr(Stdio::piped());
 
-        let mut stdin = child.stdin.take().ok_or_else(|| CoreError::runtime("Missing ACP stdin", false))?;
-        let stdout = child.stdout.take().ok_or_else(|| CoreError::runtime("Missing ACP stdout", false))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            let install = SUBSCRIPTION_SPECS
+                .iter()
+                .find(|s| s.flavor == flavor)
+                .map(|s| format!(" Install with: {}", s.install_hint))
+                .unwrap_or_default();
+            CoreError::runtime(
+                format!("Could not start '{}'.{install} ({e})", invocation.bin),
+                false,
+            )
+        })?;
+
+        if let Some(payload) = invocation.stdin_payload.as_deref() {
+            let mut stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| CoreError::runtime("Missing CLI stdin", false))?;
+            stdin
+                .write_all(payload.as_bytes())
+                .await
+                .map_err(|e| CoreError::runtime(format!("Failed writing to CLI: {e}"), false))?;
+            stdin.flush().await.ok();
+            drop(stdin);
+        }
+
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| CoreError::runtime("Missing CLI stdout", false))?;
+        let stderr = child.stderr.take();
         let mut reader = BufReader::new(stdout).lines();
 
-        let prompt_req = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "session/prompt",
-            "params": {
-                "cwd": input.agent.workspace_dir,
-                "prompt": input.user_text,
-                "model": input.agent.model_id,
-            }
-        });
-        let line = format!("{prompt_req}\n");
-        stdin
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|e| CoreError::runtime(format!("Failed writing to ACP CLI: {e}"), false))?;
-        stdin.flush().await.ok();
-
         let mut collected_text = String::new();
+        let mut fallback_text = String::new();
         let mut blocks = Vec::new();
+        let mut stream_err: Option<String> = None;
 
         while let Ok(Some(raw)) = reader.next_line().await {
             if input.cancel_flag.load(Ordering::Relaxed) {
@@ -149,34 +729,30 @@ impl AgentRuntime for AcpCliRuntime {
                 return Ok(TurnOutcome::Cancelled);
             }
 
-            let Ok(msg) = serde_json::from_str::<Value>(&raw) else {
-                // Plain stdout fallback for simple CLI scripts
-                if !raw.trim().is_empty() {
-                    collected_text.push_str(&raw);
-                    collected_text.push('\n');
-                }
-                continue;
-            };
-
-            if let Some(method) = msg.get("method").and_then(Value::as_str) {
-                let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
-                match method {
-                    "session/update" => {
-                        if let Some(delta) = params.get("text").and_then(Value::as_str) {
-                            collected_text.push_str(delta);
-                            let _ = self.live_tx.send(LiveNotification::TextDelta {
-                                agent_id: input.agent.id.clone(),
-                                conversation_id: input.conversation_id.clone(),
-                                thread_id: input.thread_id.clone(),
-                                delta: delta.to_owned(),
-                            });
-                        }
+            if let Some(event) = parse_cli_stream_line(invocation.protocol, &raw) {
+                match event {
+                    CliStreamEvent::TextDelta(delta) => {
+                        collected_text.push_str(&delta);
+                        let _ = self.live_tx.send(LiveNotification::TextDelta {
+                            agent_id: input.agent.id.clone(),
+                            conversation_id: input.conversation_id.clone(),
+                            thread_id: input.thread_id.clone(),
+                            delta,
+                        });
                     }
-                    "opencode/session/child_update" | "turn/subagents/updated" => {
-                        let sub_id = params.get("id").and_then(Value::as_str).unwrap_or("sub").to_owned();
-                        let title = params.get("title").and_then(Value::as_str).unwrap_or("Sub-agent").to_owned();
-                        let step_text = params.get("step").and_then(Value::as_str).map(str::to_owned);
-                        let step = step_text.map(|t| SubagentStep {
+                    CliStreamEvent::ThinkingDelta(delta) => {
+                        let _ = self.live_tx.send(LiveNotification::ThinkingDelta {
+                            agent_id: input.agent.id.clone(),
+                            conversation_id: input.conversation_id.clone(),
+                            thread_id: input.thread_id.clone(),
+                            delta,
+                        });
+                    }
+                    CliStreamEvent::FallbackText(txt) => {
+                        fallback_text = txt;
+                    }
+                    CliStreamEvent::SubagentUpdate { id, title, step } => {
+                        let step_obj = step.map(|t| SubagentStep {
                             id: uuid::Uuid::new_v4().to_string(),
                             kind: SubagentStepKind::Tool,
                             text: t,
@@ -184,42 +760,36 @@ impl AgentRuntime for AcpCliRuntime {
                         let _ = self.live_tx.send(LiveNotification::SubagentUpdated {
                             conversation_id: input.conversation_id.clone(),
                             thread_id: input.thread_id.clone(),
-                            subagent_id: sub_id.clone(),
+                            subagent_id: id.clone(),
                             title: title.clone(),
                             status: "running".into(),
-                            step: step.clone(),
+                            step: step_obj.clone(),
                             summary: None,
                         });
                         blocks.push(ContentBlock::SubagentCard {
-                            subagent_id: sub_id,
+                            subagent_id: id,
                             title,
                             role: None,
                             status: SubagentStatus::Completed,
-                            steps: step.into_iter().collect(),
+                            steps: step_obj.into_iter().collect(),
                             summary: None,
                         });
                     }
-                    _ => {}
-                }
-            } else if msg.get("id").is_some() {
-                if let Some(err) = msg.get("error") {
-                    let _ = child.kill().await;
-                    return Err(CoreError::runtime(format!("ACP agent error: {err}"), false));
-                }
-                if let Some(txt) = msg
-                    .get("result")
-                    .and_then(|r| r.get("text"))
-                    .and_then(Value::as_str)
-                {
-                    if collected_text.is_empty() {
-                        collected_text = txt.to_owned();
+                    CliStreamEvent::Done => break,
+                    CliStreamEvent::Error(err) => {
+                        stream_err = Some(err);
+                        break;
                     }
                 }
-                break;
             }
         }
 
         let _ = child.kill().await;
+        let mut stderr_text = String::new();
+        if let Some(mut se) = stderr {
+            let _ = se.read_to_string(&mut stderr_text).await;
+        }
+
         let _ = self.live_tx.send(LiveNotification::AgentPhaseChanged {
             agent_id: input.agent.id.clone(),
             conversation_id: input.conversation_id.clone(),
@@ -228,8 +798,25 @@ impl AgentRuntime for AcpCliRuntime {
             detail: None,
         });
 
+        if let Some(err) = stream_err {
+            return Err(CoreError::runtime(friendly_cli_error(flavor, &err), false));
+        }
+
+        let final_text = if !collected_text.trim().is_empty() {
+            collected_text.trim().to_owned()
+        } else {
+            fallback_text.trim().to_owned()
+        };
+
+        if final_text.is_empty() && !stderr_text.trim().is_empty() {
+            return Err(CoreError::runtime(
+                friendly_cli_error(flavor, &stderr_text),
+                false,
+            ));
+        }
+
         Ok(TurnOutcome::Reply {
-            text: collected_text.trim().to_owned(),
+            text: final_text,
             blocks,
             input_tokens: 0,
             output_tokens: 0,

@@ -166,6 +166,16 @@ impl NomiBotEngine {
             api_key_inline: None,
             enabled: true,
         });
+        let _ = self.storage.upsert_provider(&ProviderConfig {
+            id: "gemini".into(),
+            label: "Google Gemini".into(),
+            kind: ProviderKind::Gemini,
+            base_url: "https://generativelanguage.googleapis.com".into(),
+            default_model: "gemini-2.5-pro".into(),
+            api_key_secret: Some("GEMINI_API_KEY".into()),
+            api_key_inline: None,
+            enabled: true,
+        });
 
         let starters = [
             (
@@ -252,6 +262,17 @@ impl NomiBotEngine {
             }
             Err(_) => self.storage.latest_seq().unwrap_or(0),
         }
+    }
+
+    pub fn has_provider_secret(&self, key_name: &str) -> bool {
+        if let Some(val) = self.secrets.read(key_name) {
+            if !val.trim().is_empty() {
+                return true;
+            }
+        }
+        std::env::var(key_name)
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
     }
 
     pub fn subscribe_events_rx(&self) -> broadcast::Receiver<DomainEventEnvelope> {
