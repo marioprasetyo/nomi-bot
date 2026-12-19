@@ -1,3 +1,4 @@
+mod auth;
 mod ds;
 mod state;
 mod views;
@@ -6,8 +7,8 @@ use ds::assets::NomiAssets;
 use ds::shells::nv_app_shell;
 use ds::tokens::{apply_nomi_theme, NomiTokens};
 use gpui::{
-    div, prelude::*, px, size, App, Application, Bounds, Context, Entity, IntoElement, Render,
-    Subscription, Window, WindowBounds, WindowOptions,
+    div, prelude::*, px, size, App, Application, Bounds, Context, Entity, FocusHandle,
+    IntoElement, Render, Subscription, Window, WindowBounds, WindowOptions,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Root, TitleBar};
@@ -16,6 +17,8 @@ use std::time::Duration;
 
 pub struct NomiBotApp {
     pub state: DesktopAppState,
+    pub auth_email_input: Entity<InputState>,
+    pub auth_otp_focus: FocusHandle,
     pub composer: Entity<InputState>,
     pub sidebar_search_input: Entity<InputState>,
     pub command_search_input: Entity<InputState>,
@@ -29,6 +32,15 @@ pub struct NomiBotApp {
 impl NomiBotApp {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = DesktopAppState::boot();
+        let email_placeholder = state.auth.copy().email_placeholder;
+        let auth_email_input = cx.new(|cx| {
+            let input = InputState::new(window, cx).placeholder(email_placeholder);
+            if !state.auth.is_authenticated() {
+                input.focus(window, cx);
+            }
+            input
+        });
+        let auth_otp_focus = cx.focus_handle();
         let composer = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Ask Nomi anything, attach context, or describe a task to run…")
@@ -48,6 +60,22 @@ impl NomiBotApp {
         let memory_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Save a preference, fact, or goal…")
         });
+
+        let sub_auth_email = cx.subscribe_in(
+            &auth_email_input,
+            window,
+            |this, state, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    this.state.auth.email = state.read(cx).value().to_string();
+                    this.state.auth.error_message = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { secondary: false } => {
+                    this.submit_email_auth(window, cx);
+                }
+                _ => {}
+            },
+        );
 
         let sub_composer =
             cx.subscribe_in(&composer, window, |this, _, ev: &InputEvent, window, cx| {
@@ -108,6 +136,8 @@ impl NomiBotApp {
 
         Self {
             state,
+            auth_email_input,
+            auth_otp_focus,
             composer,
             sidebar_search_input,
             command_search_input,
@@ -115,7 +145,14 @@ impl NomiBotApp {
             tool_name_input,
             tool_url_input,
             memory_input,
-            _subscriptions: vec![sub_composer, sub_search, sub_cmd, sub_memory, sub_new_crew],
+            _subscriptions: vec![
+                sub_auth_email,
+                sub_composer,
+                sub_search,
+                sub_cmd,
+                sub_memory,
+                sub_new_crew,
+            ],
         }
     }
 
@@ -166,6 +203,10 @@ impl NomiBotApp {
 
 impl Render for NomiBotApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.state.auth.is_authenticated() {
+            return self.render_auth_screen(window, cx).into_any_element();
+        }
+
         let t = NomiTokens::for_mode(self.state.dark_mode);
         let stage = match self.state.active_page {
             NavPage::Home => self.render_home_stage(cx).into_any_element(),
@@ -203,7 +244,7 @@ impl Render for NomiBotApp {
         for overlay in self.render_overlays(cx) {
             root = root.child(overlay);
         }
-        root
+        root.into_any_element()
     }
 }
 
