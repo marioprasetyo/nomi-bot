@@ -143,3 +143,18 @@ fn pairing_codes_and_device_tokens_work_once_and_revoke() {
     s.revoke_paired_device(&dev.id).unwrap();
     assert_eq!(s.verify_device_token("secret-tok").unwrap(), None);
 }
+
+#[test]
+fn meta_key_value_round_trip_and_delete() {
+    let s = Storage::open_in_memory().unwrap();
+    assert_eq!(s.get_meta("auth.locale").unwrap(), None);
+
+    s.set_meta("auth.locale", "en").unwrap();
+    assert_eq!(s.get_meta("auth.locale").unwrap(), Some("en".into()));
+
+    s.set_meta("auth.locale", "id").unwrap();
+    assert_eq!(s.get_meta("auth.locale").unwrap(), Some("id".into()));
+
+    s.delete_meta("auth.locale").unwrap();
+    assert_eq!(s.get_meta("auth.locale").unwrap(), None);
+}

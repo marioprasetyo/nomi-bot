@@ -78,6 +78,35 @@ impl Storage {
         })
     }
 
+    // ── Meta ─────────────────────────────────────────────────────────────────
+    pub fn get_meta(&self, key: &str) -> Result<Option<String>, CoreError> {
+        self.with_conn(|conn| {
+            conn.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0))
+                .optional()
+                .map_err(|e| CoreError::runtime(format!("Could not read meta value: {e}"), false))
+        })
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<(), CoreError> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )
+            .map_err(|e| CoreError::runtime(format!("Could not save meta value: {e}"), false))?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_meta(&self, key: &str) -> Result<(), CoreError> {
+        self.with_conn(|conn| {
+            conn.execute("DELETE FROM meta WHERE key = ?1", params![key])
+                .map_err(|e| CoreError::runtime(format!("Could not delete meta value: {e}"), false))?;
+            Ok(())
+        })
+    }
+
     // ── Agents ───────────────────────────────────────────────────────────────
     pub fn upsert_agent(&self, agent: &AgentProfile) -> Result<(), CoreError> {
         self.with_conn(|conn| {
