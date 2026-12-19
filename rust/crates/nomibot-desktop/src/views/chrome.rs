@@ -5,7 +5,9 @@ use gpui_component::input::Input;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{Icon, IconName, Sizable, TitleBar};
 
-use crate::ds::blocks::{nv_crew_row, nv_crew_row_shaped, nv_mascot, nv_plan_card, CrewRowStatus};
+use crate::ds::blocks::{
+    nv_crew_row, nv_crew_row_shaped, nv_file_chip, nv_mascot, nv_plan_card, CrewRowStatus,
+};
 use crate::ds::shapes::resolve_agent_look;
 use crate::ds::primitives::segmented::{nv_segmented_option, nv_segmented_track};
 use crate::ds::primitives::{nv_badge, nv_button, NvBadgeTone, NvButtonSize, NvButtonVariant};
@@ -20,6 +22,7 @@ impl NomiBotApp {
         let t = NomiTokens::for_mode(self.state.dark_mode);
         let page_title = match self.state.active_page {
             NavPage::Home => "Home".to_owned(),
+            NavPage::ShowcaseSession => "All Components Session".to_owned(),
             NavPage::Chats => self
                 .state
                 .selected_agent()
@@ -313,7 +316,7 @@ impl NomiBotApp {
                     .items_center()
                     .justify_center()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.inspector_open = !this.state.inspector_open;
+                        this.state.toggle_inspector();
                         cx.notify();
                     }))
                     .child(
@@ -572,6 +575,7 @@ impl NomiBotApp {
                             this.state.selected_agent_id = aid.clone();
                             this.state.selected_thread_id = None;
                             this.state.active_page = NavPage::Chats;
+                            this.state.reset_chat_pagination();
                             this.state.refresh_all();
                             cx.notify();
                         })),
@@ -589,6 +593,25 @@ impl NomiBotApp {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.text_3)
                         .child("Project rooms"),
+                );
+                let showcase_members = [CrewId::Nomi, CrewId::Koda, CrewId::Dana, CrewId::Sora];
+                list_content = list_content.child(
+                    nv_crew_row(
+                        "ch-showcase-all",
+                        "All Components",
+                        Some("Crew room"),
+                        "Every bubble & block in one thread",
+                        "Live",
+                        CrewId::Nomi,
+                        Some(&showcase_members),
+                        CrewRowStatus::None,
+                        self.state.active_page == NavPage::ShowcaseSession,
+                        &t,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state.active_page = NavPage::ShowcaseSession;
+                        cx.notify();
+                    })),
                 );
                 for ch in channels {
                     let cid = ch.id.clone();
@@ -614,6 +637,7 @@ impl NomiBotApp {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.state.selected_channel_id = Some(cid.clone());
                             this.state.active_page = NavPage::Channels;
+                            this.state.reset_chat_pagination();
                             this.state.refresh_all();
                             cx.notify();
                         })),
@@ -677,6 +701,7 @@ impl NomiBotApp {
                         this.state.selected_agent_id = aid.clone();
                         this.state.selected_thread_id = None;
                         this.state.active_page = NavPage::Chats;
+                        this.state.reset_chat_pagination();
                         this.state.refresh_all();
                         cx.notify();
                     })),
@@ -860,11 +885,10 @@ impl NomiBotApp {
                     None,
                     &t,
                 )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.composer.update(cx, |s, cx| {
-                        s.insert("@", window, cx);
-                        s.focus(window, cx);
-                    });
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.state.add_sample_attachment();
+                    this.state.toast_message = Some("Attached sample file to message".into());
+                    cx.notify();
                 })),
             )
             .child(
@@ -975,5 +999,38 @@ impl NomiBotApp {
             .into_any_element();
 
         (left, right)
+    }
+
+    pub fn render_attachments_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.state.composer_attachments.is_empty() {
+            return None;
+        }
+        let t = NomiTokens::for_mode(self.state.dark_mode);
+        let mut row = div().flex().flex_wrap().gap(px(6.0)).pb(px(4.0));
+        for att in &self.state.composer_attachments {
+            let aid = att.id.clone();
+            row = row.child(nv_file_chip(
+                att.name.clone(),
+                att.detail.clone(),
+                att.status,
+                None,
+                nv_button(
+                    SharedString::from(format!("att-rm-{aid}")),
+                    "",
+                    NvButtonVariant::Ghost,
+                    NvButtonSize::Sm,
+                    Some(IconName::Close),
+                    None,
+                    &t,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.state.remove_attachment(&aid);
+                    cx.notify();
+                }))
+                .into_any_element(),
+                &t,
+            ));
+        }
+        Some(row.into_any_element())
     }
 }

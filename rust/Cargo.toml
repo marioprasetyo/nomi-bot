@@ -75,6 +75,24 @@ gpui-component-assets = "0.5.1"
 tempfile = "3"
 wiremock = "0.6"
 
+[profile.dev.package.gpui]
+opt-level = 2
+
+[profile.dev.package.gpui-component]
+opt-level = 2
+
+[profile.dev.package.taffy]
+opt-level = 2
+
+[profile.dev.package.lyon_tessellation]
+opt-level = 2
+
+[profile.dev.package.lyon_geom]
+opt-level = 2
+
+[profile.dev.package.lyon_path]
+opt-level = 2
+
 [profile.release]
 lto = true
 codegen-units = 1

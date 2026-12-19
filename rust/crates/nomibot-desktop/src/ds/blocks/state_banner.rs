@@ -25,6 +25,7 @@ pub fn nv_state_banner(
     match kind {
         NvStateKind::Empty => div()
             .w_full()
+            .flex_shrink_0()
             .px(px(20.0))
             .py(px(28.0))
             .rounded(px(R_LG))
@@ -57,6 +58,7 @@ pub fn nv_state_banner(
             .when_some(action, |d, a| d.child(div().pt(px(4.0)).child(a))),
         NvStateKind::Loading => div()
             .w_full()
+            .flex_shrink_0()
             .p(px(16.0))
             .rounded(px(R_LG))
             .bg(t.surface)
@@ -77,6 +79,7 @@ pub fn nv_state_banner(
             };
             div()
                 .w_full()
+                .flex_shrink_0()
                 .px(px(14.0))
                 .py(px(11.0))
                 .rounded(px(12.0))

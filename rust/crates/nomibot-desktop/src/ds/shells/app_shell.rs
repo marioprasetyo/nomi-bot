@@ -79,7 +79,7 @@ pub fn nv_app_shell(
                 .when_some(inspector, |d, insp| {
                     d.child(
                         div()
-                            .w(px(280.0))
+                            .w(px(310.0))
                             .flex_shrink_0()
                             .min_h_0()
                             .h_full()

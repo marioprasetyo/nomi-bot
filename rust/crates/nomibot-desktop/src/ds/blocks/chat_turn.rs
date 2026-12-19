@@ -1,34 +1,71 @@
 use gpui::{div, prelude::*, px, relative, AnyElement, Div, FontWeight, SharedString};
+use gpui_component::{Icon, IconName};
 
 use crate::ds::blocks::mascot::nv_mascot;
-use crate::ds::tokens::{CrewId, NomiTokens, R_MD, R_XL, TEXT_BODY, TEXT_CONTROL, TEXT_META};
+use crate::ds::tokens::{CrewId, NomiTokens, R_MD, R_SM, R_XL, TEXT_BODY, TEXT_CONTROL, TEXT_META};
 
 pub fn nv_user_turn(
     text: impl Into<SharedString>,
+    attachments: &[String],
     time: Option<SharedString>,
     t: &NomiTokens,
 ) -> Div {
+    let mut bubble = div()
+        .max_w(px(560.0))
+        .px(px(15.0))
+        .py(px(10.0))
+        .rounded(px(R_XL - 2.0))
+        .rounded_br(px(4.0))
+        .bg(t.surface_2)
+        .border_1()
+        .border_color(t.border)
+        .flex()
+        .flex_col()
+        .gap(px(8.0));
+
+    if !attachments.is_empty() {
+        let mut files_row = div().flex().flex_wrap().gap(px(6.0));
+        for file in attachments {
+            files_row = files_row.child(
+                div()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(R_SM))
+                    .bg(t.surface)
+                    .border_1()
+                    .border_color(t.border)
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(Icon::new(IconName::File).size(px(12.0)).text_color(t.text_3))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text_2)
+                            .child(file.clone()),
+                    ),
+            );
+        }
+        bubble = bubble.child(files_row);
+    }
+
+    bubble = bubble.child(
+        div()
+            .text_size(px(TEXT_BODY))
+            .line_height(relative(1.5))
+            .text_color(t.text)
+            .child(text.into()),
+    );
+
     div()
         .w_full()
+        .flex_shrink_0()
         .flex()
         .flex_col()
         .items_end()
         .gap(px(4.0))
-        .child(
-            div()
-                .max_w(px(560.0))
-                .px(px(15.0))
-                .py(px(10.0))
-                .rounded(px(R_XL - 2.0))
-                .rounded_br(px(4.0))
-                .bg(t.surface_2)
-                .border_1()
-                .border_color(t.border)
-                .text_size(px(TEXT_BODY))
-                .line_height(relative(1.5))
-                .text_color(t.text)
-                .child(text.into()),
-        )
+        .child(bubble)
         .when_some(time, |d, ts| {
             d.child(
                 div()
@@ -40,6 +77,7 @@ pub fn nv_user_turn(
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn nv_crew_turn(
     crew: CrewId,
     speaker: impl Into<SharedString>,
@@ -47,6 +85,7 @@ pub fn nv_crew_turn(
     elapsed: Option<SharedString>,
     body_elements: Vec<AnyElement>,
     actions: Option<AnyElement>,
+    follow_ups: Option<AnyElement>,
     t: &NomiTokens,
 ) -> Div {
     let mut col = div()
@@ -54,9 +93,11 @@ pub fn nv_crew_turn(
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(9.0))
         .child(
             div()
+                .w_full()
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
@@ -91,16 +132,40 @@ pub fn nv_crew_turn(
         );
 
     for el in body_elements {
-        col = col.child(el);
+        col = col.child(div().w_full().flex_shrink_0().child(el));
     }
 
     if let Some(act) = actions {
-        col = col.child(div().pt(px(2.0)).flex().items_center().gap(px(4.0)).child(act));
+        col = col.child(
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .pt(px(2.0))
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(act),
+        );
+    }
+
+    if let Some(fu) = follow_ups {
+        col = col.child(
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .pt(px(4.0))
+                .flex()
+                .flex_wrap()
+                .gap(px(6.0))
+                .child(fu),
+        );
     }
 
     div()
         .w_full()
+        .flex_shrink_0()
         .flex()
+        .flex_row()
         .items_start()
         .gap(px(12.0))
         .child(

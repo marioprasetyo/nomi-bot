@@ -58,6 +58,7 @@ impl NomiBotApp {
             let mut results = div().flex().flex_col().pb(px(10.0));
 
             let nav_entries = [
+                (NavPage::ShowcaseSession, IconName::Inbox, "All Components Session", "Every bubble & block in one crew thread"),
                 (NavPage::Home, IconName::LayoutDashboard, "Home", "Hero composer & quick starts"),
                 (NavPage::Chats, IconName::Inbox, "Crew Chats", "Direct conversations"),
                 (NavPage::Channels, IconName::Globe, "Project Rooms", "Multi-agent shared rooms"),
@@ -124,6 +125,57 @@ impl NomiBotApp {
                 }
             }
 
+            if q.is_empty()
+                || "console".contains(&q)
+                || "logs".contains(&q)
+                || "toggle console".contains(&q)
+            {
+                results = results.child(nv_command_group_label("Actions", &t));
+                results = results.child(
+                    div()
+                        .id("cmd-act-console")
+                        .mx(px(8.0))
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(R_SM))
+                        .hover(|s| s.bg(t.surface_hover))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.toggle_console();
+                            this.state.command_palette_open = false;
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    Icon::new(IconName::SquareTerminal)
+                                        .size(px(15.0))
+                                        .text_color(t.text_3),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(TEXT_CONTROL))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(t.text)
+                                        .child("Toggle Console"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(TEXT_META))
+                                .text_color(t.text_3)
+                                .child("Show or hide the right-side build & host console"),
+                        ),
+                );
+            }
+
             let agents = self
                 .state
                 .overview
@@ -162,6 +214,7 @@ impl NomiBotApp {
                                 this.state.selected_agent_id = aid.clone();
                                 this.state.active_page = NavPage::Chats;
                                 this.state.command_palette_open = false;
+                                this.state.reset_chat_pagination();
                                 this.state.refresh_all();
                                 cx.notify();
                             }))
