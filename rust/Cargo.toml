@@ -79,3 +79,8 @@ wiremock = "0.6"
 lto = true
 codegen-units = 1
 strip = "debuginfo"
+
+# Temporary Linux build fix: gpui 0.2.2 -> zed-async-tar 0.5.0-zed -> xattr 0.2.3
+# references libc::ENOATTR, which libc >= 0.2.190 removed on Linux/Android.
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }

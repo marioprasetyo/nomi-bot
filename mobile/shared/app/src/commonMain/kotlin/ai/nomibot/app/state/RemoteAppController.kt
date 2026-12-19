@@ -12,10 +12,12 @@ import ai.nomibot.remote.NomiBotRemoteClient
 import ai.nomibot.remote.PairedHostInfoDto
 import ai.nomibot.remote.PluginsStudioDto
 import ai.nomibot.remote.RemoteClientException
+import ai.nomibot.remote.RemoteClientGateway
 import ai.nomibot.remote.RemoteCommands
 import ai.nomibot.remote.RemoteQueries
 import ai.nomibot.remote.ScoutConfigPatchDto
 import ai.nomibot.remote.ScoutDashboardDto
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,11 +80,12 @@ data class RemoteUiState(
 )
 
 class RemoteAppController(
-    private val client: NomiBotRemoteClient,
+    private val client: RemoteClientGateway,
     val platformName: String,
     val defaultDeviceName: String,
+    dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private var eventJob: Job? = null
     private var globalLiveJob: Job? = null
     private var convLiveJob: Job? = null

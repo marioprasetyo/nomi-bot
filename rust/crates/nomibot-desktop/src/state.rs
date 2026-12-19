@@ -118,21 +118,6 @@ impl DesktopAppState {
         let secrets = InMemorySecretStore::new();
         let engine = NomiBotEngine::open(cfg.clone(), secrets).expect("failed to open NomiBot engine");
 
-        let saved_locale = engine
-            .storage
-            .get_meta(AUTH_LOCALE_META_KEY)
-            .ok()
-            .flatten()
-            .map(|raw| AuthLocale::parse(&raw))
-            .unwrap_or(AuthLocale::En);
-        let saved_session = engine
-            .storage
-            .get_meta(AUTH_SESSION_META_KEY)
-            .ok()
-            .flatten()
-            .and_then(|raw| serde_json::from_str::<AuthSession>(&raw).ok());
-        let auth = AuthFlowState::new(saved_session, saved_locale);
-
         let gw_engine = engine.clone();
         let listen_addr = cfg.listen_addr.clone();
         let gateway_addr = runtime.block_on(async move {
@@ -151,6 +136,29 @@ impl DesktopAppState {
             });
             addr
         });
+
+        Self::init_with_engine(runtime, engine, gateway_addr)
+    }
+
+    fn init_with_engine(
+        runtime: Arc<Runtime>,
+        engine: Arc<NomiBotEngine>,
+        gateway_addr: String,
+    ) -> Self {
+        let saved_locale = engine
+            .storage
+            .get_meta(AUTH_LOCALE_META_KEY)
+            .ok()
+            .flatten()
+            .map(|raw| AuthLocale::parse(&raw))
+            .unwrap_or(AuthLocale::En);
+        let saved_session = engine
+            .storage
+            .get_meta(AUTH_SESSION_META_KEY)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<AuthSession>(&raw).ok());
+        let auth = AuthFlowState::new(saved_session, saved_locale);
 
         let event_rx = engine.subscribe_events_rx();
         let live_rx = engine.subscribe_live_rx();
@@ -198,6 +206,48 @@ impl DesktopAppState {
         };
         app.refresh_all();
         app
+    }
+
+    #[cfg(test)]
+    pub fn boot_for_test() -> Self {
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_name("nomibot-desktop-test")
+                .build()
+                .expect("failed to build Tokio test runtime"),
+        );
+        let tmp = std::env::temp_dir().join(format!("nomibot-desktop-test-{}", uuid::Uuid::new_v4()));
+        let cfg = EngineConfig {
+            host_id: "host-desktop-test".into(),
+            host_name: "Desktop Test Host".into(),
+            data_dir: tmp,
+            listen_addr: "127.0.0.1:0".into(),
+        };
+        let provider = Arc::new(nomibot_llm::FakeLlmProvider::from_texts(["Test reply from Nomi!"]));
+        let engine = NomiBotEngine::open_in_memory_with_provider(cfg, provider)
+            .expect("failed to open in-memory NomiBot engine");
+        Self::init_with_engine(runtime, engine, "127.0.0.1:0".into())
+    }
+
+    #[cfg(test)]
+    pub fn boot_for_test_at(data_dir: &std::path::Path) -> Self {
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_name("nomibot-desktop-test")
+                .build()
+                .expect("failed to build Tokio test runtime"),
+        );
+        let cfg = EngineConfig {
+            host_id: "host-desktop-test".into(),
+            host_name: "Desktop Test Host".into(),
+            data_dir: data_dir.to_path_buf(),
+            listen_addr: "127.0.0.1:0".into(),
+        };
+        let engine = NomiBotEngine::open(cfg, InMemorySecretStore::new())
+            .expect("failed to open persistent NomiBot engine");
+        Self::init_with_engine(runtime, engine, "127.0.0.1:0".into())
     }
 
     pub fn persist_auth_session(&self) {
@@ -663,5 +713,231 @@ impl DesktopAppState {
         self.selected_agent()
             .map(|a| resolve_agent_look(&a.agent.id, &a.agent.avatar_seed))
             .unwrap_or((AgentShapeName::Cookie9, AgentTone::Glow))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boot_seeds_starter_agents_channels_and_snapshots() {
+        let state = DesktopAppState::boot_for_test();
+        let overview = state.overview.as_ref().expect("overview snapshot");
+        assert_eq!(overview.agents.len(), 3);
+        assert_eq!(overview.channels.len(), 1);
+        assert!(state.conversation.is_some());
+        assert!(state.scout.is_some());
+        assert!(state.workflows.is_some());
+        assert!(state.plugins.is_some());
+        assert!(state.memory.is_some());
+        assert!(state.host_status.is_some());
+        assert_eq!(state.selected_agent_id, "atlas");
+        assert_eq!(state.selected_crew_id(), CrewId::Nomi);
+    }
+
+    #[test]
+    fn auth_session_and_locale_persist_across_restarts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // Sign in with Email OTP and switch locale to Indonesian.
+        {
+            let mut state = DesktopAppState::boot_for_test_at(dir.path());
+            assert!(!state.auth.is_authenticated());
+            assert_eq!(state.auth.locale, AuthLocale::En);
+
+            let now = current_time_ms();
+            let code = state
+                .auth
+                .request_code("budi@warungkopi.id", now)
+                .expect("request code");
+            assert!(state.auth.paste_otp_text(&code));
+            state.auth.verify_code(now + 1000).expect("verify code");
+            state.auth.toggle_locale();
+            state.persist_auth_session();
+            state.persist_auth_locale();
+        }
+
+        // Reboot against the same SQLite directory and verify restoration.
+        {
+            let mut state = DesktopAppState::boot_for_test_at(dir.path());
+            assert!(state.auth.is_authenticated());
+            assert_eq!(
+                state.auth.session.as_ref().map(|s| s.email.as_str()),
+                Some("budi@warungkopi.id")
+            );
+            assert_eq!(state.auth.locale, AuthLocale::Id);
+
+            // Sign out and persist removal.
+            state.auth.sign_out();
+            state.persist_auth_session();
+        }
+
+        // Reboot again and confirm signed-out state with locale retained.
+        {
+            let state = DesktopAppState::boot_for_test_at(dir.path());
+            assert!(!state.auth.is_authenticated());
+            assert_eq!(state.auth.locale, AuthLocale::Id);
+        }
+    }
+
+    #[test]
+    fn drain_streams_ticks_auth_resend_countdown_on_verify_step() {
+        let mut state = DesktopAppState::boot_for_test();
+        let now = current_time_ms();
+        state
+            .auth
+            .request_code("sari@warungkopi.id", now)
+            .expect("request code");
+        assert!(!state.auth.is_authenticated());
+        assert_eq!(state.auth.step, AuthStep::VerifyCode);
+        state.last_auth_countdown_sec = None;
+
+        // First drain observes initial remaining seconds and flags dirty.
+        assert!(state.drain_streams());
+        let first_sec = state.last_auth_countdown_sec;
+        assert!(first_sec.is_some());
+
+        // Simulating a stale previous second triggers another repaint tick.
+        state.last_auth_countdown_sec = first_sec.map(|s| s.saturating_add(5));
+        assert!(state.drain_streams());
+    }
+
+    #[test]
+    fn filtered_agents_and_channels_respect_search_and_unread_filter() {
+        let mut state = DesktopAppState::boot_for_test();
+        assert_eq!(state.filtered_agents().len(), 3);
+        assert_eq!(state.filtered_channels().len(), 1);
+
+        state.sidebar_search = "forge".into();
+        let hits = state.filtered_agents();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].agent.id, "forge");
+        assert!(state.filtered_channels().is_empty());
+
+        state.sidebar_search = "launch".into();
+        assert_eq!(state.filtered_channels().len(), 1);
+
+        state.sidebar_search.clear();
+        state.crew_filter = CrewFilter::Unread;
+        assert!(state.filtered_agents().is_empty());
+        assert_eq!(state.needs_you_count(), 0);
+    }
+
+    #[test]
+    fn create_crew_member_creates_native_and_acp_agents_and_selects_them() {
+        let mut state = DesktopAppState::boot_for_test();
+        state.create_crew_member(
+            "Koda",
+            "",
+            AgentRuntimeKind::Native,
+            AgentShapeName::Cookie6,
+            AgentTone::Tide,
+        );
+        let koda = state.selected_agent().expect("koda selected");
+        assert_eq!(koda.agent.name, "Koda");
+        assert_eq!(koda.agent.title, "Custom Specialist");
+        assert_eq!(koda.agent.runtime_kind, AgentRuntimeKind::Native);
+        assert_eq!(state.active_page, NavPage::Chats);
+        assert_eq!(
+            state.selected_agent_look(),
+            (AgentShapeName::Cookie6, AgentTone::Tide)
+        );
+        assert!(state.toast_message.as_deref().unwrap().contains("Koda"));
+
+        state.create_crew_member(
+            "",
+            "",
+            AgentRuntimeKind::AcpCli,
+            AgentShapeName::Clover4,
+            AgentTone::Bloom,
+        );
+        let acp = state.selected_agent().expect("acp agent selected");
+        assert_eq!(acp.agent.name, AgentShapeName::Clover4.label());
+        assert_eq!(acp.agent.title, "External ACP CLI");
+        assert_eq!(acp.agent.runtime_kind, AgentRuntimeKind::AcpCli);
+    }
+
+    #[test]
+    fn create_sample_workflow_saves_dag_and_sets_toast() {
+        let mut state = DesktopAppState::boot_for_test();
+        let before = state
+            .workflows
+            .as_ref()
+            .map(|w| w.workflows.len())
+            .unwrap_or(0);
+        state.create_sample_workflow();
+        let after = state
+            .workflows
+            .as_ref()
+            .map(|w| w.workflows.len())
+            .unwrap_or(0);
+        assert_eq!(after, before + 1);
+        assert!(state
+            .toast_message
+            .as_deref()
+            .unwrap()
+            .contains("Daily Digest"));
+    }
+
+    #[test]
+    fn create_sample_http_tool_validates_inputs_and_registers_tool() {
+        let mut state = DesktopAppState::boot_for_test();
+        state.create_sample_http_tool("", "https://example.com");
+        assert!(state.status_banner.is_some());
+
+        let before = state
+            .plugins
+            .as_ref()
+            .map(|p| p.custom_tools.len())
+            .unwrap_or(0);
+        state.create_sample_http_tool("fetch_ip", "https://api.example.com/ip?q={query}");
+        let after = state
+            .plugins
+            .as_ref()
+            .map(|p| p.custom_tools.len())
+            .unwrap_or(0);
+        assert_eq!(after, before + 1);
+        assert_eq!(state.toast_message.as_deref(), Some("Added tool fetch_ip"));
+    }
+
+    #[test]
+    fn create_mcp_grant_issues_bearer_token() {
+        let mut state = DesktopAppState::boot_for_test();
+        assert!(state.last_mcp_grant_token.is_none());
+        state.create_mcp_grant("Test Client");
+        assert!(state.last_mcp_grant_token.as_ref().is_some_and(|t| !t.is_empty()));
+        assert_eq!(
+            state.toast_message.as_deref(),
+            Some("Created MCP bearer token")
+        );
+    }
+
+    #[test]
+    fn toggle_reasoning_and_active_conversation_id_switch_cleanly() {
+        let mut state = DesktopAppState::boot_for_test();
+        state.toggle_reasoning("msg-1:0".into());
+        assert!(state.expanded_reasoning.contains("msg-1:0"));
+        state.toggle_reasoning("msg-1:0".into());
+        assert!(!state.expanded_reasoning.contains("msg-1:0"));
+
+        state.active_page = NavPage::Chats;
+        assert_eq!(state.active_conversation_id(), "atlas");
+        state.active_page = NavPage::Channels;
+        assert_eq!(state.active_conversation_id(), "launch-room");
+    }
+
+    #[test]
+    fn send_chat_message_ignores_blank_and_transitions_home_to_chats() {
+        let mut state = DesktopAppState::boot_for_test();
+        assert_eq!(state.active_page, NavPage::Home);
+
+        state.send_chat_message("   \n\t ".into());
+        assert_eq!(state.active_page, NavPage::Home);
+
+        state.send_chat_message("Hello Atlas".into());
+        assert_eq!(state.active_page, NavPage::Chats);
+        let conv = state.conversation.as_ref().expect("conversation snapshot");
+        assert!(conv.messages.iter().any(|m| m.text == "Hello Atlas"));
     }
 }

@@ -383,3 +383,257 @@ impl NomiBotRemoteEngineFfi {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::HashMap;
+    use std::sync::Mutex as StdMutex;
+    use tempfile::TempDir;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[derive(Default)]
+    struct TestSecretStore {
+        map: StdMutex<HashMap<String, String>>,
+    }
+
+    impl PlatformSecretStore for TestSecretStore {
+        fn read_secret(&self, key: String) -> Option<String> {
+            self.map.lock().unwrap().get(&key).cloned()
+        }
+
+        fn write_secret(&self, key: String, value: String) {
+            self.map.lock().unwrap().insert(key, value);
+        }
+
+        fn delete_secret(&self, key: String) {
+            self.map.lock().unwrap().remove(&key);
+        }
+    }
+
+    fn make_engine(dir: &TempDir) -> Arc<NomiBotRemoteEngineFfi> {
+        NomiBotRemoteEngineFfi::new(
+            RemoteConfigFfi {
+                data_dir: dir.path().to_string_lossy().to_string(),
+            },
+            Box::new(TestSecretStore::default()),
+        )
+        .expect("construct FFI engine")
+    }
+
+    #[test]
+    fn error_mapping_preserves_error_types_messages_and_retryability() {
+        let cases = vec![
+            (
+                CoreError::validation(Some("email"), "bad email"),
+                "validation",
+                false,
+            ),
+            (
+                CoreError::not_found("agent", "a1", "missing"),
+                "not_found",
+                false,
+            ),
+            (
+                CoreError::permission_denied("denied"),
+                "permission_denied",
+                false,
+            ),
+            (CoreError::conflict("stale rev", Some(2)), "conflict", false),
+            (
+                CoreError::RateLimited {
+                    reason: "slow down".to_owned(),
+                    retry_after_secs: Some(5),
+                },
+                "rate_limited",
+                true,
+            ),
+            (CoreError::transport("offline", true), "transport", true),
+            (CoreError::runtime("boom", false), "runtime", false),
+            (CoreError::lifecycle("closed"), "lifecycle", false),
+            (
+                CoreError::plugin("mcp", "bad response"),
+                "plugin_error",
+                false,
+            ),
+        ];
+
+        for (err, expected_type, expected_retryable) in cases {
+            let expected_msg = err.user_message().to_owned();
+            let RemoteErrorFfi::Engine {
+                error_type,
+                reason,
+                retryable,
+            } = RemoteErrorFfi::from(err);
+            assert_eq!(error_type, expected_type);
+            assert_eq!(reason, expected_msg);
+            assert_eq!(retryable, expected_retryable);
+        }
+    }
+
+    #[test]
+    fn connection_state_formatting_covers_all_variants() {
+        assert_eq!(
+            format_connection_state(ConnectionState::Disconnected),
+            "disconnected"
+        );
+        assert_eq!(
+            format_connection_state(ConnectionState::Connecting),
+            "connecting"
+        );
+        assert_eq!(
+            format_connection_state(ConnectionState::Connected),
+            "connected"
+        );
+        assert_eq!(
+            format_connection_state(ConnectionState::Reconnecting),
+            "reconnecting"
+        );
+        assert_eq!(
+            format_connection_state(ConnectionState::AuthFailed),
+            "auth_failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn ffi_engine_rejects_invalid_query_and_command_json() {
+        let dir = TempDir::new().expect("tempdir");
+        let engine = make_engine(&dir);
+
+        let q_err = engine
+            .query("{not json".to_owned())
+            .await
+            .expect_err("invalid query must fail");
+        match q_err {
+            RemoteErrorFfi::Engine {
+                error_type,
+                reason,
+                retryable,
+            } => {
+                assert_eq!(error_type, "validation");
+                assert!(reason.contains("query_json"));
+                assert!(!retryable);
+            }
+        }
+
+        let c_err = engine
+            .dispatch(CommandEnvelopeFfi {
+                command_id: "c1".to_owned(),
+                issued_at_ms: 1,
+                host_id: None,
+                command_json: r#"{"type":"unknown_command"}"#.to_owned(),
+            })
+            .await
+            .expect_err("invalid command must fail");
+        match c_err {
+            RemoteErrorFfi::Engine {
+                error_type,
+                reason,
+                retryable,
+            } => {
+                assert_eq!(error_type, "validation");
+                assert!(reason.contains("command_json"));
+                assert!(!retryable);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn ffi_engine_pair_query_dispatch_subscriptions_and_unpair_round_trip() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/pair"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "host_id": "host-ffi",
+                "host_name": "Desk Box",
+                "device_id": "dev-ffi",
+                "token": "tok-ffi"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/v1/query"))
+            .and(header("authorization", "Bearer tok-ffi"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "as_of_seq": 12,
+                "captured_at_ms": 5000,
+                "data": {
+                    "kind": "host_status",
+                    "host_id": "host-ffi",
+                    "host_name": "Desk Box",
+                    "listen_addr": "127.0.0.1:7420",
+                    "active_pairing_code": null,
+                    "pairing_expires_at_ms": null,
+                    "paired_devices": [],
+                    "uptime_secs": 99,
+                    "version": "0.1.0"
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/v1/command"))
+            .and(header("authorization", "Bearer tok-ffi"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "command_id": "cmd-ffi-1",
+                "committed_seq": 13,
+                "result": { "kind": "ack" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let dir = TempDir::new().expect("tempdir");
+        let engine = make_engine(&dir);
+        assert_eq!(engine.connection_state(), "disconnected");
+        assert!(engine.cached_host_info().is_none());
+
+        let paired = engine
+            .pair(server.uri(), "654321".into(), "Phone".into(), "android".into())
+            .await
+            .expect("pair");
+        assert_eq!(paired.host_id, "host-ffi");
+        assert_eq!(paired.host_name, "Desk Box");
+        assert_eq!(paired.device_id, "dev-ffi");
+        assert_eq!(engine.cached_host_info().unwrap().host_id, "host-ffi");
+
+        let resp = engine
+            .query(r#"{"kind":"host_status"}"#.to_owned())
+            .await
+            .expect("query");
+        assert_eq!(resp.as_of_seq, 12);
+        assert!(resp.data_json.contains("Desk Box"));
+
+        let outcome = engine
+            .dispatch(CommandEnvelopeFfi {
+                command_id: "cmd-ffi-1".to_owned(),
+                issued_at_ms: 5001,
+                host_id: Some("host-ffi".to_owned()),
+                command_json: r#"{"type":"delete_agent","agent_id":"a1"}"#.to_owned(),
+            })
+            .await
+            .expect("dispatch");
+        assert_eq!(outcome.command_id, "cmd-ffi-1");
+        assert_eq!(outcome.committed_seq, 13);
+        assert!(outcome.result_json.contains("ack"));
+
+        let ev_sub = engine.subscribe_events(0);
+        let ev_batch = ev_sub.next_batch().await;
+        assert!(!ev_batch.closed);
+
+        let live_sub = engine.subscribe_live(Some("conv-1".to_owned()));
+        let live_batch = live_sub.next_batch().await;
+        assert!(!live_batch.closed);
+
+        engine.disconnect().await;
+        engine.unpair().await.expect("unpair");
+        assert!(engine.cached_host_info().is_none());
+        assert_eq!(engine.connection_state(), "disconnected");
+    }
+}
