@@ -15,3 +15,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 uniffi = "=0.29.4"
+
+[dev-dependencies]
+tempfile.workspace = true
+wiremock.workspace = true
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

@@ -10,9 +10,10 @@ This repository is strictly standalone under the **PolyForm Noncommercial Licens
 ## Mandatory: Read `.agents/` First
 
 Before planning, editing, or reviewing code, **always** read and follow:
-1. `.agents/rules/strict-tdd-no-test-bypass.md` — strict Red → Green → Refactor TDD, never delete/skip/weaken failing tests.
-2. `.agents/rules/nomi-design-taste.md` — NomiBot visual taste, Crew identity, surface cleanliness, and scroll/layout invariants.
-3. The relevant skill(s) under `.agents/skills/<name>/SKILL.md`:
+1. `.agents/rules/always-sync-latest-code.md` — always fetch `origin/main`, check PR state, and branch from fresh `origin/main` before working.
+2. `.agents/rules/strict-tdd-no-test-bypass.md` — strict Red → Green → Refactor TDD, never delete/skip/weaken failing tests.
+3. `.agents/rules/nomi-design-taste.md` — NomiBot visual taste, Crew identity, surface cleanliness, and scroll/layout invariants.
+4. The relevant skill(s) under `.agents/skills/<name>/SKILL.md`:
 
 | Skill | When to use |
 | --- | --- |
@@ -46,6 +47,7 @@ Before planning, editing, or reviewing code, **always** read and follow:
 - **No AI attribution:** Write Conventional Commits and PRs as a human author. Never credit an AI tool or model in commits, PRs, comments, or docs.
 - **Plain human copy:** Never expose raw `{:?}` enum dumps, internal error codes, or stack traces in UI text.
 - **Verification honesty:** Never claim a test, clippy check, build, or visual check passed unless run after the final edit; mark unseen live pixels as unverified.
+- **Keep logic decoupled for deterministic unit tests:** Test desktop state via `DesktopAppState::boot_for_test` / `DesktopAppState::boot_for_test_at`, mobile Rust SDK/FFI against `wiremock::MockServer` and in-memory secret stores, and mobile Kotlin controllers/serialization in `commonTest` via `RemoteClientGateway` and injectable coroutine dispatchers.
 
 ## Verification Commands
 
@@ -54,10 +56,41 @@ Before planning, editing, or reviewing code, **always** read and follow:
 cd rust
 cargo test -p nomibot-desktop
 cargo test --workspace
-cargo clippy -p nomibot-desktop --all-targets -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings
 
-# Mobile remote SDK
+# Mobile remote SDK & FFI (Rust)
 cd mobile/rust
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+
+# Mobile Kotlin Multiplatform (AGP 9: do NOT use `./gradlew test`, which skips KMP library host tests)
+cd mobile
+./gradlew :shared:sdk:testAndroidHostTest :shared:app:testAndroidHostTest \
+  :koverXmlReport :koverLog
 ```
+
+### Coverage Reports
+
+```bash
+# Desktop & Engine Rust coverage
+cd rust
+cargo llvm-cov --workspace --lcov --output-path coverage/rust-desktop.lcov
+cargo llvm-cov report --json --summary-only --output-path coverage/rust-desktop-summary.json
+
+# Mobile Rust SDK & FFI coverage
+cd mobile/rust
+cargo llvm-cov --workspace --lcov --output-path coverage/mobile-rust.lcov
+cargo llvm-cov report --json --summary-only --output-path coverage/mobile-rust-summary.json
+
+# Combined Markdown summary (after running KMP `:koverXmlReport` above)
+python3 .github/scripts/summarize_coverage.py \
+  --rust-desktop rust/coverage/rust-desktop-summary.json \
+  --mobile-rust mobile/rust/coverage/mobile-rust-summary.json \
+  --mobile-kotlin mobile/build/reports/kover/report.xml
+```
+
+## CI, Pull Requests & Releases
+
+- Work on a dedicated feature branch cut from fresh `origin/main`; never push directly to `main` or to an already-merged PR branch. Complete `.github/pull_request_template.md` on every PR.
+- **CI (`.github/workflows/ci.yml`):** Runs on every PR to `main`, merge queue (`merge_group`), merge/push to `main`, and `workflow_dispatch`. Covers Desktop & Engine Rust (Linux + macOS), Mobile Rust SDK/FFI, Mobile Kotlin KMP host tests, and the unified coverage report, gated by the required **`ci-gate`** check.
+- **Releases (`.github/workflows/release.yml`):** Triggered by pushing SemVer tags (`v*`, e.g., `v0.1.0`, `v1.0.0-rc.1`) or `workflow_dispatch`. Re-runs verification suites, builds cross-platform `nomibot-desktop` and `nomibot-daemon` archives (Linux `x86_64`, macOS `arm64`/`x86_64`, Windows `x86_64`) and the Android release APK, generates `SHA256SUMS.txt`, and publishes a GitHub Release with generated notes. Only tag commits on `origin/main` whose `ci-gate` check is green.

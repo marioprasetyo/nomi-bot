@@ -21,10 +21,24 @@ class RemoteClientException(
     cause: Throwable? = null,
 ) : Exception(message, cause)
 
+interface RemoteClientGateway {
+    val connectionState: StateFlow<String>
+    val pairedHost: StateFlow<PairedHostInfoDto?>
+    fun refreshState()
+    suspend fun pair(hostUrl: String, code: String, deviceName: String, platform: String): PairedHostInfoDto
+    suspend fun connect()
+    suspend fun disconnect()
+    suspend fun unpair()
+    suspend fun dispatch(commandJson: String): CommandOutcome
+    suspend fun query(queryJson: String): SnapshotResponse
+    fun events(afterSeq: ULong = 0u): Flow<DomainEventEnvelopeDto>
+    fun live(conversationId: String? = null): Flow<LiveNotificationDto>
+}
+
 class NomiBotRemoteClient(
     dataDir: String,
     secretStore: PlatformSecretStore,
-) {
+) : RemoteClientGateway {
     private val engine: NomiBotRemoteEngineFfi = runCatching {
         NomiBotRemoteEngineFfi(
             config = RemoteConfigFfi(dataDir = dataDir),
@@ -33,17 +47,17 @@ class NomiBotRemoteClient(
     }.getOrElse { throw it.toRemoteException() }
 
     private val _connectionState = MutableStateFlow(engine.connectionState())
-    val connectionState: StateFlow<String> = _connectionState.asStateFlow()
+    override val connectionState: StateFlow<String> = _connectionState.asStateFlow()
 
     private val _pairedHost = MutableStateFlow(engine.cachedHostInfo()?.toDto())
-    val pairedHost: StateFlow<PairedHostInfoDto?> = _pairedHost.asStateFlow()
+    override val pairedHost: StateFlow<PairedHostInfoDto?> = _pairedHost.asStateFlow()
 
-    fun refreshState() {
+    override fun refreshState() {
         _connectionState.value = engine.connectionState()
         _pairedHost.value = engine.cachedHostInfo()?.toDto()
     }
 
-    suspend fun pair(
+    override suspend fun pair(
         hostUrl: String,
         code: String,
         deviceName: String,
@@ -58,7 +72,7 @@ class NomiBotRemoteClient(
         return dto
     }
 
-    suspend fun connect() {
+    override suspend fun connect() {
         _connectionState.value = "connecting"
         try {
             engine.connect()
@@ -69,12 +83,12 @@ class NomiBotRemoteClient(
         _connectionState.value = engine.connectionState()
     }
 
-    suspend fun disconnect() {
+    override suspend fun disconnect() {
         engine.disconnect()
         _connectionState.value = engine.connectionState()
     }
 
-    suspend fun unpair() {
+    override suspend fun unpair() {
         try {
             engine.unpair()
         } catch (t: Throwable) {
@@ -85,7 +99,7 @@ class NomiBotRemoteClient(
         }
     }
 
-    suspend fun dispatch(commandJson: String): CommandOutcome {
+    override suspend fun dispatch(commandJson: String): CommandOutcome {
         val envelope = CommandEnvelopeFfi(
             commandId = randomUuid(),
             issuedAtMs = currentTimeMillis().toULong(),
@@ -102,7 +116,7 @@ class NomiBotRemoteClient(
         )
     }
 
-    suspend fun query(queryJson: String): SnapshotResponse {
+    override suspend fun query(queryJson: String): SnapshotResponse {
         val resp = runCatching {
             engine.query(queryJson)
         }.getOrElse { throw it.toRemoteException() }
@@ -113,7 +127,7 @@ class NomiBotRemoteClient(
         )
     }
 
-    fun events(afterSeq: ULong = 0u): Flow<DomainEventEnvelopeDto> = flow {
+    override fun events(afterSeq: ULong): Flow<DomainEventEnvelopeDto> = flow {
         val sub = engine.subscribeEvents(afterSeq)
         while (currentCoroutineContext().isActive) {
             val batch = sub.nextBatch()
@@ -127,7 +141,7 @@ class NomiBotRemoteClient(
         }
     }
 
-    fun live(conversationId: String? = null): Flow<LiveNotificationDto> = flow {
+    override fun live(conversationId: String?): Flow<LiveNotificationDto> = flow {
         val sub = engine.subscribeLive(conversationId)
         while (currentCoroutineContext().isActive) {
             val batch = sub.nextBatch()

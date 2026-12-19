@@ -945,9 +945,11 @@ dependencies = [
  "nomibot-core",
  "nomibot-remote-client",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "uniffi",
+ "wiremock",
 ]
 
 [[package]]

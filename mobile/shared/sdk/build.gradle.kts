@@ -7,6 +7,7 @@ plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.android.kmp.library)
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.kover)
 }
 
 val bindgenVersion = "0.3.7"
@@ -132,24 +133,34 @@ val cargoBuildAndroid = tasks.register<Exec>("cargoBuildAndroid") {
     description = "Builds $rustCrate for ${androidAbis.joinToString()} into build/generated/uniffi/jniLibs."
     dependsOn(installCargoNdk)
     val outDir = androidJniLibsDir.get().asFile
-    val ndk = requireNotNull(androidNdk?.takeIf { it.isDirectory }) {
-        "No Android NDK found: set ANDROID_NDK_HOME or install one via the Android SDK manager."
-    }.path
+    val resolvedNdkPath: String? = androidNdk?.takeIf { it.isDirectory }?.path
+    val cargoPath = cargo
+    val cargoNdkParent = cargoNdk.parent
+    val envPath = System.getenv("PATH").orEmpty()
+    val minSdk = androidMinSdk
+    val abis = androidAbis
+    val crate = rustCrate
+    val release = rustRelease
     workingDir = rustWorkspace
-    commandLine(
-        buildList {
-            addAll(listOf(cargo, "ndk", "--platform", androidMinSdk, "--output-dir", outDir.path))
-            androidAbis.forEach { addAll(listOf("--target", it)) }
-            addAll(listOf("build", "--package", rustCrate))
-            if (rustRelease) add("--release")
-        },
-    )
-    val path = listOf(cargoNdk.parent, File(cargo).parent, System.getenv("PATH").orEmpty())
-    environment("PATH", path.joinToString(File.pathSeparator))
-    environment("ANDROID_NDK_HOME", ndk)
     inputs.files(rustSources)
-    inputs.property("abis", androidAbis)
+    inputs.property("abis", abis)
     outputs.dir(outDir)
+    doFirst {
+        val ndk = requireNotNull(resolvedNdkPath) {
+            "No Android NDK found: set ANDROID_NDK_HOME or install one via the Android SDK manager."
+        }
+        val path = listOf(cargoNdkParent, File(cargoPath).parent, envPath)
+        environment("PATH", path.joinToString(File.pathSeparator))
+        environment("ANDROID_NDK_HOME", ndk)
+        commandLine(
+            buildList {
+                addAll(listOf(cargoPath, "ndk", "--platform", minSdk, "--output-dir", outDir.path))
+                abis.forEach { addAll(listOf("--target", it)) }
+                addAll(listOf("build", "--package", crate))
+                if (release) add("--release")
+            },
+        )
+    }
 }
 
 fun generated(sourceSet: String) = generateUniffiBindings.map { uniffiDir.get().dir("$sourceSet/kotlin") }
