@@ -58,6 +58,7 @@ pub enum CliProtocol {
     CodexJsonl,
     GeminiStreamJson,
     OpenCodeJson,
+    PiJson,
     AcpJsonRpc,
 }
 
@@ -104,31 +105,49 @@ pub struct CliSubscriptionStatus {
 
 const SUBSCRIPTION_SPECS: &[CliSubscriptionSpec] = &[
     CliSubscriptionSpec {
-        flavor: AcpFlavor::ClaudeCode,
-        label: "Claude (Pro / Max)",
-        plan_hint: "Official Claude Code CLI using your Claude subscription",
-        binary: "claude",
-        install_hint: "npm install -g @anthropic-ai/claude-code",
-        login_cmd: "claude",
-        default_model: "sonnet",
-    },
-    CliSubscriptionSpec {
         flavor: AcpFlavor::Codex,
-        label: "ChatGPT / Codex (Plus / Pro)",
-        plan_hint: "Official OpenAI Codex CLI using your ChatGPT account",
+        label: "Codex",
+        plan_hint: "OpenAI Codex CLI using your ChatGPT Plus / Pro account",
         binary: "codex",
         install_hint: "npm install -g @openai/codex",
         login_cmd: "codex login",
         default_model: "gpt-5",
     },
     CliSubscriptionSpec {
-        flavor: AcpFlavor::GeminiCli,
-        label: "Gemini (Google Account)",
-        plan_hint: "Official Gemini CLI signed in with your Google account",
-        binary: "gemini",
-        install_hint: "npm install -g @google/gemini-cli",
-        login_cmd: "gemini",
+        flavor: AcpFlavor::Grok,
+        label: "Grok Build",
+        plan_hint: "xAI Grok Build CLI for fast autonomous coding",
+        binary: "grok",
+        install_hint: "npm install -g @xai/grok-cli",
+        login_cmd: "grok login",
+        default_model: "grok-code-fast-1",
+    },
+    CliSubscriptionSpec {
+        flavor: AcpFlavor::Antigravity,
+        label: "Antigravity",
+        plan_hint: "Google Antigravity CLI & agentic coding runtime",
+        binary: "agy",
+        install_hint: "brew install --cask antigravity",
+        login_cmd: "agy auth login",
         default_model: "gemini-2.5-pro",
+    },
+    CliSubscriptionSpec {
+        flavor: AcpFlavor::ClaudeCode,
+        label: "Claude",
+        plan_hint: "Official Claude Code CLI using your Claude Pro / Max subscription",
+        binary: "claude",
+        install_hint: "npm install -g @anthropic-ai/claude-code",
+        login_cmd: "claude",
+        default_model: "sonnet",
+    },
+    CliSubscriptionSpec {
+        flavor: AcpFlavor::Muse,
+        label: "Muse",
+        plan_hint: "Muse coding agent CLI with ACP streaming",
+        binary: "muse",
+        install_hint: "npm install -g @muse/cli",
+        login_cmd: "muse login",
+        default_model: "default",
     },
     CliSubscriptionSpec {
         flavor: AcpFlavor::OpenCode,
@@ -138,6 +157,24 @@ const SUBSCRIPTION_SPECS: &[CliSubscriptionSpec] = &[
         install_hint: "npm install -g opencode-ai",
         login_cmd: "opencode auth login",
         default_model: "default",
+    },
+    CliSubscriptionSpec {
+        flavor: AcpFlavor::Pi,
+        label: "Pi",
+        plan_hint: "Pi coding agent CLI with JSONL streaming mode",
+        binary: "pi",
+        install_hint: "npm install -g @mariozechner/pi-coding-agent",
+        login_cmd: "pi login",
+        default_model: "default",
+    },
+    CliSubscriptionSpec {
+        flavor: AcpFlavor::GeminiCli,
+        label: "Gemini CLI",
+        plan_hint: "Official Gemini CLI signed in with your Google account",
+        binary: "gemini",
+        install_hint: "npm install -g @google/gemini-cli",
+        login_cmd: "gemini",
+        default_model: "gemini-2.5-pro",
     },
 ];
 
@@ -245,6 +282,34 @@ fn detect_authenticated(flavor: AcpFlavor) -> bool {
         AcpFlavor::OpenCode => home
             .as_ref()
             .is_some_and(|h| h.join(".local/share/opencode/auth.json").is_file()),
+        AcpFlavor::Grok => {
+            has_non_empty_env("XAI_API_KEY")
+                || home.as_ref().is_some_and(|h| {
+                    h.join(".grok/auth.json").is_file()
+                        || h.join(".config/grok/auth.json").is_file()
+                })
+        }
+        AcpFlavor::Antigravity => {
+            has_non_empty_env("ANTIGRAVITY_API_KEY")
+                || home.as_ref().is_some_and(|h| {
+                    h.join(".gemini/antigravity").is_dir()
+                        || h.join(".config/antigravity/auth.json").is_file()
+                })
+        }
+        AcpFlavor::Muse => {
+            has_non_empty_env("MUSE_API_KEY")
+                || home.as_ref().is_some_and(|h| {
+                    h.join(".muse/auth.json").is_file()
+                        || h.join(".config/muse/auth.json").is_file()
+                })
+        }
+        AcpFlavor::Pi => {
+            has_non_empty_env("PI_API_KEY")
+                || home.as_ref().is_some_and(|h| {
+                    h.join(".pi/agent/auth.json").is_file()
+                        || h.join(".config/pi/auth.json").is_file()
+                })
+        }
         _ => false,
     }
 }
@@ -376,6 +441,21 @@ pub fn build_cli_invocation(
             ],
             stdin_payload: None,
         },
+        AcpFlavor::Pi => {
+            let mut args = vec!["--mode".to_owned(), "json".to_owned()];
+            if !model.trim().is_empty() && model != "default" {
+                args.push("--model".to_owned());
+                args.push(model.to_owned());
+            }
+            args.push("-p".to_owned());
+            args.push(prompt.to_owned());
+            CliInvocation {
+                protocol: CliProtocol::PiJson,
+                bin: "pi".to_owned(),
+                args,
+                stdin_payload: None,
+            }
+        }
         other => {
             let (bin, args) = AcpCliRuntime::default_command_for(other);
             let req = json!({
@@ -554,6 +634,39 @@ pub fn parse_cli_stream_line(protocol: CliProtocol, raw: &str) -> Option<CliStre
                 _ => None,
             }
         }
+        CliProtocol::PiJson => {
+            let kind = msg.get("type").and_then(Value::as_str)?;
+            match kind {
+                "message_update" => {
+                    let ev = msg.get("assistantMessageEvent")?;
+                    match ev.get("type").and_then(Value::as_str) {
+                        Some("text_delta") => ev
+                            .get("delta")
+                            .and_then(Value::as_str)
+                            .map(|s| CliStreamEvent::TextDelta(s.to_owned())),
+                        Some("thinking_delta") => ev
+                            .get("delta")
+                            .and_then(Value::as_str)
+                            .map(|s| CliStreamEvent::ThinkingDelta(s.to_owned())),
+                        _ => None,
+                    }
+                }
+                "text" => msg
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(|s| CliStreamEvent::TextDelta(s.to_owned())),
+                "agent_end" | "turn_end" => Some(CliStreamEvent::Done),
+                "error" => {
+                    let err = msg
+                        .get("message")
+                        .or_else(|| msg.get("error"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Pi CLI error.");
+                    Some(CliStreamEvent::Error(err.to_owned()))
+                }
+                _ => None,
+            }
+        }
         CliProtocol::AcpJsonRpc => {
             if let Some(method) = msg.get("method").and_then(Value::as_str) {
                 let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -639,6 +752,9 @@ impl AcpCliRuntime {
             AcpFlavor::Cursor => ("cursor-agent", &["acp"]),
             AcpFlavor::Cline => ("cline", &["--acp"]),
             AcpFlavor::Grok => ("grok", &["--acp"]),
+            AcpFlavor::Antigravity => ("agy", &["--acp"]),
+            AcpFlavor::Muse => ("muse", &["--acp"]),
+            AcpFlavor::Pi => ("pi", &["--mode", "json"]),
             AcpFlavor::Generic => ("sh", &[]),
         }
     }

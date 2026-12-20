@@ -44,6 +44,13 @@ impl NomiBotApp {
                     .h(px(6.0))
                     .rounded(px(R_PILL))
                     .bg(t.text),
+            )
+            .child(
+                div()
+                    .w(px(6.0))
+                    .h(px(6.0))
+                    .rounded(px(R_PILL))
+                    .bg(t.text_3),
             );
 
         let hero_card = render_computer_use_hero(&t);
@@ -150,7 +157,11 @@ impl NomiBotApp {
                         this.state.complete_permissions_onboarding();
                         cx.notify();
                     }))
-                    .child("Open NomiBot"),
+                    .child(if self.state.agent_setup_completed {
+                        "Open NomiBot"
+                    } else {
+                        "Continue"
+                    }),
             )
             .child(
                 div()

@@ -22,6 +22,7 @@ use crate::permissions::{ComputerPermissionsState, PERMISSIONS_COMPLETED_META_KE
 
 pub const CHAT_PAGE_SIZE: usize = 20;
 pub const SHOWCASE_PAGE_SIZE: usize = 2;
+pub const AGENT_SETUP_COMPLETED_META_KEY: &str = "onboarding.agent_setup_v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DsGalleryTab {
@@ -92,6 +93,8 @@ pub struct DesktopAppState {
     pub permissions: ComputerPermissionsState,
     pub permissions_reopened_from_app: bool,
     pub last_permissions_poll_ms: u64,
+    pub agent_setup_completed: bool,
+    pub agent_setup_reopened_from_app: bool,
 
     pub active_page: NavPage,
     pub rail_open: bool,
@@ -228,6 +231,13 @@ impl DesktopAppState {
             .as_deref()
             == Some("1");
         let permissions = ComputerPermissionsState::new(permissions_done);
+        let agent_setup_completed = engine
+            .storage
+            .get_meta(AGENT_SETUP_COMPLETED_META_KEY)
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("1");
 
         let event_rx = engine.subscribe_events_rx();
         let live_rx = engine.subscribe_live_rx();
@@ -242,6 +252,8 @@ impl DesktopAppState {
             permissions,
             permissions_reopened_from_app: false,
             last_permissions_poll_ms: 0,
+            agent_setup_completed,
+            agent_setup_reopened_from_app: false,
             active_page: NavPage::ShowcaseSession,
             rail_open: true,
             rail_tab: RailTab::Crew,
@@ -412,6 +424,31 @@ impl DesktopAppState {
 
     pub fn refresh_permissions(&mut self) -> bool {
         self.permissions.refresh()
+    }
+
+    pub fn skip_agent_setup(&mut self) {
+        self.agent_setup_completed = true;
+        self.agent_setup_reopened_from_app = false;
+        let _ = self
+            .engine
+            .storage
+            .set_meta(AGENT_SETUP_COMPLETED_META_KEY, "1");
+    }
+
+    pub fn complete_agent_setup_with_provider(&mut self, flavor: AcpFlavor) {
+        self.connect_subscription_crew(flavor);
+        self.agent_setup_completed = true;
+        self.agent_setup_reopened_from_app = false;
+        let _ = self
+            .engine
+            .storage
+            .set_meta(AGENT_SETUP_COMPLETED_META_KEY, "1");
+    }
+
+    pub fn reopen_agent_setup_screen(&mut self) {
+        self.cli_subscriptions = detect_cli_subscriptions();
+        self.agent_setup_completed = false;
+        self.agent_setup_reopened_from_app = true;
     }
 
     pub fn drain_streams(&mut self) -> bool {
@@ -1174,6 +1211,30 @@ pub fn subscription_crew_defaults(
             AgentShapeName::Cookie6,
             AgentTone::Tide,
         ),
+        AcpFlavor::Grok => (
+            "Grok Build",
+            "xAI Grok Build autonomous coding CLI",
+            AgentShapeName::Pill,
+            AgentTone::Slate,
+        ),
+        AcpFlavor::Antigravity => (
+            "Antigravity",
+            "Google Antigravity agentic CLI",
+            AgentShapeName::Burst16,
+            AgentTone::Sky,
+        ),
+        AcpFlavor::Muse => (
+            "Muse",
+            "Muse coding agent CLI",
+            AgentShapeName::Flower5,
+            AgentTone::Bloom,
+        ),
+        AcpFlavor::Pi => (
+            "Pi",
+            "Pi coding agent CLI",
+            AgentShapeName::Pentagon,
+            AgentTone::Citrus,
+        ),
         _ => (
             "External CLI",
             "External ACP CLI crew",
@@ -1468,6 +1529,33 @@ mod tests {
             reopened.reopen_permissions_screen();
             assert!(!reopened.permissions.completed);
             assert!(reopened.permissions_reopened_from_app);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agent_setup_onboarding_can_connect_or_skip_and_persists_across_restart() {
+        let dir = std::env::temp_dir()
+            .join(format!("nomibot-agent-setup-{}", uuid::Uuid::new_v4()));
+        {
+            let mut state = DesktopAppState::boot_for_test_at(&dir);
+            assert!(!state.agent_setup_completed);
+            state.skip_agent_setup();
+            assert!(state.agent_setup_completed);
+        }
+        {
+            let mut reopened = DesktopAppState::boot_for_test_at(&dir);
+            assert!(reopened.agent_setup_completed);
+            reopened.reopen_agent_setup_screen();
+            assert!(!reopened.agent_setup_completed);
+            assert!(reopened.agent_setup_reopened_from_app);
+
+            reopened.complete_agent_setup_with_provider(AcpFlavor::Antigravity);
+            assert!(reopened.agent_setup_completed);
+            assert!(!reopened.agent_setup_reopened_from_app);
+            assert_eq!(reopened.active_page, NavPage::Chats);
+            let selected = reopened.selected_agent().expect("selected agent");
+            assert_eq!(selected.agent.acp_flavor, Some(AcpFlavor::Antigravity));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

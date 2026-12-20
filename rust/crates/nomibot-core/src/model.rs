@@ -47,6 +47,9 @@ pub enum AcpFlavor {
     Cursor,
     Cline,
     Grok,
+    Antigravity,
+    Muse,
+    Pi,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

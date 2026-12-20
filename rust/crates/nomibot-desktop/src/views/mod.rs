@@ -1,3 +1,4 @@
+pub mod agent_setup;
 pub mod auth;
 pub mod chat;
 pub mod chrome;

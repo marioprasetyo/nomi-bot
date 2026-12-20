@@ -38,6 +38,7 @@ pub struct NomiBotApp {
     pub plugins_scroll: ScrollHandle,
     pub console_scroll: ScrollHandle,
     pub inspector_scroll: ScrollHandle,
+    pub agent_setup_scroll: ScrollHandle,
     pub permission_overlay: Option<AnyWindowHandle>,
     _subscriptions: Vec<Subscription>,
 }
@@ -175,6 +176,7 @@ impl NomiBotApp {
             plugins_scroll: ScrollHandle::new(),
             console_scroll: ScrollHandle::new(),
             inspector_scroll: ScrollHandle::new(),
+            agent_setup_scroll: ScrollHandle::new(),
             permission_overlay: None,
             _subscriptions: vec![
                 sub_auth_email,
@@ -337,6 +339,9 @@ impl Render for NomiBotApp {
         }
         if !self.state.permissions.completed {
             return self.render_permissions_screen(window, cx).into_any_element();
+        }
+        if !self.state.agent_setup_completed {
+            return self.render_agent_setup_screen(window, cx).into_any_element();
         }
 
         let t = NomiTokens::for_mode(self.state.dark_mode);

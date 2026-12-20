@@ -277,12 +277,57 @@ fn subscription_specs_include_claude_codex_gemini_and_opencode() {
     assert!(flavors.contains(&AcpFlavor::Codex));
     assert!(flavors.contains(&AcpFlavor::GeminiCli));
     assert!(flavors.contains(&AcpFlavor::OpenCode));
+    assert!(flavors.contains(&AcpFlavor::Grok));
+    assert!(flavors.contains(&AcpFlavor::Antigravity));
+    assert!(flavors.contains(&AcpFlavor::Muse));
+    assert!(flavors.contains(&AcpFlavor::Pi));
     for s in specs {
         assert!(!s.binary.is_empty());
         assert!(!s.install_hint.is_empty());
         assert!(!s.login_cmd.is_empty());
         assert!(!s.label.is_empty());
     }
+}
+
+#[test]
+fn build_cli_invocation_covers_grok_antigravity_muse_and_pi() {
+    use nomibot_agent::{build_cli_invocation, parse_cli_stream_line, CliProtocol, CliStreamEvent};
+
+    let grok = build_cli_invocation(AcpFlavor::Grok, None, "build api", "/tmp", "grok-code-fast-1");
+    assert_eq!(grok.protocol, CliProtocol::AcpJsonRpc);
+    assert_eq!(grok.bin, "grok");
+    assert!(grok.stdin_payload.is_some());
+
+    let agy = build_cli_invocation(
+        AcpFlavor::Antigravity,
+        None,
+        "refactor crate",
+        "/tmp",
+        "gemini-2.5-pro",
+    );
+    assert_eq!(agy.protocol, CliProtocol::AcpJsonRpc);
+    assert_eq!(agy.bin, "agy");
+    assert!(agy.stdin_payload.is_some());
+
+    let muse = build_cli_invocation(AcpFlavor::Muse, None, "write tests", "/tmp", "default");
+    assert_eq!(muse.protocol, CliProtocol::AcpJsonRpc);
+    assert_eq!(muse.bin, "muse");
+    assert!(muse.stdin_payload.is_some());
+
+    let pi = build_cli_invocation(AcpFlavor::Pi, None, "fix bug", "/tmp", "default");
+    assert_eq!(pi.protocol, CliProtocol::PiJson);
+    assert_eq!(pi.bin, "pi");
+    assert!(pi.stdin_payload.is_none());
+    assert!(pi.args.contains(&"--mode".to_owned()));
+    assert!(pi.args.contains(&"json".to_owned()));
+
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::PiJson,
+            r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Pi says hi"}}"#,
+        ),
+        Some(CliStreamEvent::TextDelta("Pi says hi".into()))
+    );
 }
 
 #[test]

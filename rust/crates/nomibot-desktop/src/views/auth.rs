@@ -165,6 +165,7 @@ impl NomiBotApp {
     pub fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_permission_guide(cx);
         self.state.permissions_reopened_from_app = false;
+        self.state.agent_setup_reopened_from_app = false;
         self.state.auth.sign_out();
         self.state.last_auth_countdown_sec = None;
         self.state.persist_auth_session();
