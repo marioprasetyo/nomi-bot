@@ -26,3 +26,11 @@ mobile/iosApp/DerivedData/
 *.db-shm
 *.db-wal
 nomibot-data/
+
+# Test coverage outputs
+coverage/
+*.lcov
+
+# Python cache
+__pycache__/
+*.pyc

@@ -97,3 +97,9 @@ opt-level = 2
 lto = true
 codegen-units = 1
 strip = "debuginfo"
+
+[patch.crates-io]
+# xattr 0.2.3 (pulled in via gpui -> gpui_http_client -> zed-async-tar) references
+# libc::ENOATTR which libc >= 0.2.190 removed on Linux. The vendored crate maps
+# ENOATTR to libc::ENODATA on Linux/Android while keeping ENOATTR on macOS/BSD.
+xattr = { path = "vendor/xattr" }

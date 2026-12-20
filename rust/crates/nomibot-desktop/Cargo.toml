@@ -21,3 +21,7 @@ serde_json.workspace = true
 uuid.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+nomibot-llm.workspace = true
+tempfile.workspace = true
