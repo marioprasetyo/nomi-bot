@@ -303,14 +303,21 @@ fn build_cli_invocation_covers_grok_antigravity_muse_and_pi() {
         None,
         "refactor crate",
         "/tmp",
-        "default",
+        "gemini-4-neon-high",
     );
     assert_eq!(agy.protocol, CliProtocol::AntigravityStreamJson);
     assert_eq!(agy.bin, "agy");
     assert!(agy.stdin_payload.is_none());
-    assert!(agy.args.contains(&"-p".to_owned()));
-    assert!(agy.args.contains(&"--output-format".to_owned()));
-    assert!(agy.args.contains(&"stream-json".to_owned()));
+    assert_eq!(
+        agy.args,
+        vec![
+            "--output-format".to_owned(),
+            "stream-json".to_owned(),
+            "--model".to_owned(),
+            "gemini-4-neon-high".to_owned(),
+            "-p=refactor crate".to_owned(),
+        ]
+    );
 
     assert_eq!(
         parse_cli_stream_line(

@@ -445,7 +445,6 @@ pub fn build_cli_invocation(
         },
         AcpFlavor::Antigravity => {
             let mut args = vec![
-                "-p".to_owned(),
                 "--output-format".to_owned(),
                 "stream-json".to_owned(),
             ];
@@ -453,7 +452,7 @@ pub fn build_cli_invocation(
                 args.push("--model".to_owned());
                 args.push(model.to_owned());
             }
-            args.push(prompt.to_owned());
+            args.push(format!("-p={prompt}"));
             CliInvocation {
                 protocol: CliProtocol::AntigravityStreamJson,
                 bin: "agy".to_owned(),
@@ -858,7 +857,7 @@ impl AcpCliRuntime {
             AcpFlavor::Cursor => ("cursor-agent", &["acp"]),
             AcpFlavor::Cline => ("cline", &["--acp"]),
             AcpFlavor::Grok => ("grok", &["--acp"]),
-            AcpFlavor::Antigravity => ("agy", &["-p", "--output-format", "stream-json"]),
+            AcpFlavor::Antigravity => ("agy", &["--output-format", "stream-json"]),
             AcpFlavor::Muse => ("muse", &["--acp"]),
             AcpFlavor::Pi => ("pi", &["--mode", "json"]),
             AcpFlavor::Generic => ("sh", &[]),
