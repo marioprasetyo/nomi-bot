@@ -18,6 +18,7 @@ use crate::ds::blocks::{
 };
 use crate::ds::shapes::{resolve_agent_look, AgentShapeName, AgentTone};
 use crate::ds::tokens::CrewId;
+use crate::permissions::{ComputerPermissionsState, PERMISSIONS_COMPLETED_META_KEY};
 
 pub const CHAT_PAGE_SIZE: usize = 20;
 pub const SHOWCASE_PAGE_SIZE: usize = 2;
@@ -88,6 +89,9 @@ pub struct DesktopAppState {
 
     pub auth: AuthFlowState,
     pub last_auth_countdown_sec: Option<u64>,
+    pub permissions: ComputerPermissionsState,
+    pub permissions_reopened_from_app: bool,
+    pub last_permissions_poll_ms: u64,
 
     pub active_page: NavPage,
     pub rail_open: bool,
@@ -216,6 +220,14 @@ impl DesktopAppState {
             .flatten()
             .and_then(|raw| serde_json::from_str::<AuthSession>(&raw).ok());
         let auth = AuthFlowState::new(saved_session, saved_locale);
+        let permissions_done = engine
+            .storage
+            .get_meta(PERMISSIONS_COMPLETED_META_KEY)
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("1");
+        let permissions = ComputerPermissionsState::new(permissions_done);
 
         let event_rx = engine.subscribe_events_rx();
         let live_rx = engine.subscribe_live_rx();
@@ -227,6 +239,9 @@ impl DesktopAppState {
             gateway_addr,
             auth,
             last_auth_countdown_sec: None,
+            permissions,
+            permissions_reopened_from_app: false,
+            last_permissions_poll_ms: 0,
             active_page: NavPage::ShowcaseSession,
             rail_open: true,
             rail_tab: RailTab::Crew,
@@ -379,6 +394,26 @@ impl DesktopAppState {
             .set_meta(AUTH_LOCALE_META_KEY, self.auth.locale.as_str());
     }
 
+    pub fn complete_permissions_onboarding(&mut self) {
+        self.permissions.completed = true;
+        self.permissions.active_guide = None;
+        self.permissions_reopened_from_app = false;
+        let _ = self
+            .engine
+            .storage
+            .set_meta(PERMISSIONS_COMPLETED_META_KEY, "1");
+    }
+
+    pub fn reopen_permissions_screen(&mut self) {
+        self.permissions.refresh();
+        self.permissions.completed = false;
+        self.permissions_reopened_from_app = true;
+    }
+
+    pub fn refresh_permissions(&mut self) -> bool {
+        self.permissions.refresh()
+    }
+
     pub fn drain_streams(&mut self) -> bool {
         let mut dirty = false;
         let mut auth_tick = false;
@@ -388,6 +423,17 @@ impl DesktopAppState {
             if self.last_auth_countdown_sec != Some(secs) {
                 self.last_auth_countdown_sec = Some(secs);
                 auth_tick = true;
+            }
+        }
+        if self.auth.is_authenticated()
+            && (!self.permissions.completed || self.permissions.active_guide.is_some())
+        {
+            let now = current_time_ms();
+            if now.saturating_sub(self.last_permissions_poll_ms) >= 1000 {
+                self.last_permissions_poll_ms = now;
+                if self.permissions.refresh() {
+                    auth_tick = true;
+                }
             }
         }
 
@@ -1404,5 +1450,25 @@ mod tests {
         assert_eq!(state.active_page, NavPage::Chats);
         let conv = state.conversation.as_ref().expect("conversation snapshot");
         assert!(conv.messages.iter().any(|m| m.text == "Hello Atlas"));
+    }
+
+    #[test]
+    fn permissions_onboarding_persists_across_restart_and_can_reopen() {
+        let dir = std::env::temp_dir()
+            .join(format!("nomibot-perms-persist-{}", uuid::Uuid::new_v4()));
+        {
+            let mut state = DesktopAppState::boot_for_test_at(&dir);
+            assert!(!state.permissions.completed);
+            state.complete_permissions_onboarding();
+            assert!(state.permissions.completed);
+        }
+        {
+            let mut reopened = DesktopAppState::boot_for_test_at(&dir);
+            assert!(reopened.permissions.completed);
+            reopened.reopen_permissions_screen();
+            assert!(!reopened.permissions.completed);
+            assert!(reopened.permissions_reopened_from_app);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

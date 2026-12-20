@@ -177,6 +177,57 @@ impl NomiBotApp {
                 );
             }
             if q.is_empty()
+                || "permission".contains(&q)
+                || "permissions".contains(&q)
+                || "screen".contains(&q)
+                || "accessibility".contains(&q)
+                || "computer".contains(&q)
+            {
+                results = results.child(
+                    div()
+                        .id("cmd-act-permissions")
+                        .mx(px(8.0))
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(R_SM))
+                        .hover(|s| s.bg(t.surface_hover))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.command_palette_open = false;
+                            this.state.reopen_permissions_screen();
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    Icon::new(IconName::Settings)
+                                        .size(px(15.0))
+                                        .text_color(t.text_3),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(TEXT_CONTROL))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(t.text)
+                                        .child("Computer Use Permissions"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(TEXT_META))
+                                .text_color(t.text_3)
+                                .child("Screen Recording & Accessibility setup"),
+                        ),
+                );
+            }
+            if q.is_empty()
                 || "subscription".contains(&q)
                 || "claude".contains(&q)
                 || "gemini".contains(&q)

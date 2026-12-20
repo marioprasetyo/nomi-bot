@@ -3876,6 +3876,7 @@ dependencies = [
  "nomibot-host-gateway",
  "nomibot-llm",
  "nomibot-plugins",
+ "objc",
  "serde",
  "serde_json",
  "tempfile",

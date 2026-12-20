@@ -1,5 +1,6 @@
 mod auth;
 mod ds;
+mod permissions;
 mod state;
 mod views;
 
@@ -7,12 +8,13 @@ use ds::assets::NomiAssets;
 use ds::shells::nv_app_shell;
 use ds::tokens::{apply_nomi_theme, NomiTokens};
 use gpui::{
-    div, prelude::*, px, size, App, Application, Bounds, Context, Entity, FocusHandle,
-    IntoElement, ListAlignment, ListState, Render, ScrollHandle, Subscription, Window,
+    div, prelude::*, px, size, AnyWindowHandle, App, Application, Bounds, Context, Entity,
+    FocusHandle, IntoElement, ListAlignment, ListState, Render, ScrollHandle, Subscription, Window,
     WindowBounds, WindowOptions,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Root, TitleBar};
+use permissions::{open_system_settings, ComputerPermissionKind};
 use state::{DesktopAppState, NavPage};
 use std::time::Duration;
 
@@ -36,6 +38,7 @@ pub struct NomiBotApp {
     pub plugins_scroll: ScrollHandle,
     pub console_scroll: ScrollHandle,
     pub inspector_scroll: ScrollHandle,
+    pub permission_overlay: Option<AnyWindowHandle>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -172,6 +175,7 @@ impl NomiBotApp {
             plugins_scroll: ScrollHandle::new(),
             console_scroll: ScrollHandle::new(),
             inspector_scroll: ScrollHandle::new(),
+            permission_overlay: None,
             _subscriptions: vec![
                 sub_auth_email,
                 sub_composer,
@@ -244,12 +248,77 @@ impl NomiBotApp {
             .update(cx, |s, cx| s.set_value("", window, cx));
         cx.notify();
     }
+
+    pub fn open_permission_guide(
+        &mut self,
+        kind: ComputerPermissionKind,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.permissions.active_guide = Some(kind);
+        open_system_settings(kind);
+
+        #[cfg(target_os = "macos")]
+        {
+            use gpui::{point, WindowBackgroundAppearance, WindowKind};
+            use views::permissions::PermissionGuideOverlay;
+
+            if let Some(existing) = self.permission_overlay.take() {
+                let _ = existing.update(cx, |_, window, _| {
+                    window.remove_window();
+                });
+            }
+
+            let app_path = self.state.permissions.app_path.clone();
+            let overlay_size = size(px(336.0), px(456.0));
+            let origin = cx
+                .primary_display()
+                .map(|d| {
+                    let b = d.bounds();
+                    let x = b.origin.x + (b.size.width - overlay_size.width) * 0.52;
+                    let y = b.origin.y + (b.size.height - overlay_size.height) * 0.72;
+                    point(x, y)
+                })
+                .unwrap_or_else(|| point(px(520.0), px(340.0)));
+            let bounds = Bounds::new(origin, overlay_size);
+
+            if let Ok(handle) = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: None,
+                    focus: false,
+                    show: true,
+                    kind: WindowKind::PopUp,
+                    is_movable: true,
+                    is_resizable: false,
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|cx| PermissionGuideOverlay::new(kind, app_path, cx)),
+            ) {
+                self.permission_overlay = Some(handle.into());
+            }
+        }
+
+        cx.notify();
+    }
+
+    pub fn close_permission_guide(&mut self, cx: &mut Context<Self>) {
+        self.state.permissions.active_guide = None;
+        if let Some(existing) = self.permission_overlay.take() {
+            let _ = existing.update(cx, |_, window, _| {
+                window.remove_window();
+            });
+        }
+    }
 }
 
 impl Render for NomiBotApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.state.auth.is_authenticated() {
             return self.render_auth_screen(window, cx).into_any_element();
+        }
+        if !self.state.permissions.completed {
+            return self.render_permissions_screen(window, cx).into_any_element();
         }
 
         let t = NomiTokens::for_mode(self.state.dark_mode);

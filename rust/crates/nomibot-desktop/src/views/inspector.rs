@@ -262,6 +262,21 @@ impl NomiBotApp {
                             .gap(px(4.0))
                             .child(
                                 nv_button(
+                                    "insp-permissions",
+                                    "Permissions",
+                                    NvButtonVariant::Ghost,
+                                    NvButtonSize::Sm,
+                                    None,
+                                    None,
+                                    &t,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.state.reopen_permissions_screen();
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                nv_button(
                                     "insp-providers",
                                     "Providers",
                                     NvButtonVariant::Ghost,

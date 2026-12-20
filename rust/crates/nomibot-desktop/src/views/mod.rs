@@ -7,6 +7,7 @@ pub mod home;
 pub mod host;
 pub mod inspector;
 pub mod overlays;
+pub mod permissions;
 pub mod plugins;
 pub mod scout;
 pub mod showcase_session;
