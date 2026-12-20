@@ -15,7 +15,7 @@ use crate::ds::shells::command_palette::nv_command_group_label;
 use crate::ds::shells::nv_command_palette;
 use crate::ds::tokens::{CrewId, NomiTokens, R_MD, R_SM, TEXT_CONTROL, TEXT_META};
 use crate::state::{
-    available_models_for_provider, ModelPickerProvider, NavPage, MODEL_PICKER_API_PROVIDERS,
+    ModelFetchState, ModelPickerProvider, NavPage, MODEL_PICKER_API_PROVIDERS,
     MODEL_PICKER_CLI_PROVIDERS,
 };
 use crate::NomiBotApp;
@@ -812,6 +812,7 @@ impl NomiBotApp {
                         .gap(px(8.0))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.state.model_picker_provider = prov;
+                            this.fetch_models_for_provider(prov, false, cx);
                             cx.notify();
                         }))
                         .child(
@@ -869,6 +870,7 @@ impl NomiBotApp {
                         .justify_between()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.state.model_picker_provider = prov;
+                            this.fetch_models_for_provider(prov, false, cx);
                             cx.notify();
                         }))
                         .child(
@@ -885,7 +887,12 @@ impl NomiBotApp {
                 );
             }
 
-            let models = available_models_for_provider(selected_provider);
+            let fetch_state = self
+                .state
+                .model_picker_cache
+                .get(&selected_provider)
+                .cloned()
+                .unwrap_or(ModelFetchState::Idle);
             let apply_all = self.state.model_picker_apply_all;
             let mut models_col = div()
                 .flex_1()
@@ -898,64 +905,180 @@ impl NomiBotApp {
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.text_3)
-                        .child(format!("Available models · {}", selected_provider.label())),
-                );
-
-            for &(model_id, desc) in models {
-                let is_active = active_provider == selected_provider && active_model == model_id;
-                let mid = model_id.to_owned();
-                models_col = models_col.child(
-                    div()
-                        .id(SharedString::from(format!("mp-model-{model_id}")))
                         .w_full()
-                        .px(px(12.0))
-                        .py(px(10.0))
-                        .rounded(px(R_MD))
-                        .bg(if is_active { t.accent_soft } else { t.surface_2 })
-                        .border_1()
-                        .border_color(if is_active { t.accent } else { t.border })
-                        .hover(|s| s.bg(t.surface_hover))
-                        .cursor_pointer()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(10.0))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.apply_model_picker_selection(
-                                selected_provider,
-                                &mid,
-                                apply_all,
-                            );
-                            cx.notify();
-                        }))
+                        .gap(px(8.0))
                         .child(
                             div()
-                                .min_w_0()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.text)
-                                        .child(model_id),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(t.text_3)
-                                        .child(desc),
-                                ),
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_3)
+                                .child(format!("Live models · {}", selected_provider.label())),
                         )
-                        .when(is_active, |d| {
-                            d.child(nv_badge("Active", NvBadgeTone::Accent, true, &t))
-                        }),
+                        .child(
+                            nv_button(
+                                "mp-refresh-models",
+                                "Refresh",
+                                NvButtonVariant::Ghost,
+                                NvButtonSize::Sm,
+                                Some(IconName::Undo2),
+                                None,
+                                &t,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.fetch_models_for_provider(selected_provider, true, cx);
+                            })),
+                        ),
                 );
+
+            match fetch_state {
+                ModelFetchState::Idle | ModelFetchState::Loading => {
+                    models_col = models_col.child(
+                        div()
+                            .w_full()
+                            .p(px(18.0))
+                            .rounded(px(R_MD))
+                            .bg(t.surface_2)
+                            .border_1()
+                            .border_color(t.border)
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                Icon::new(IconName::LoaderCircle)
+                                    .size(px(15.0))
+                                    .text_color(t.accent_text),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(t.text_2)
+                                    .child(format!(
+                                        "Fetching live models from {}…",
+                                        selected_provider.label()
+                                    )),
+                            ),
+                    );
+                }
+                ModelFetchState::Error(msg) => {
+                    models_col = models_col.child(
+                        div()
+                            .w_full()
+                            .p(px(16.0))
+                            .rounded(px(R_MD))
+                            .bg(t.surface_2)
+                            .border_1()
+                            .border_color(t.border)
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.text)
+                                    .child(format!(
+                                        "Could not load models from {}",
+                                        selected_provider.label()
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(t.text_3)
+                                    .child(msg),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        nv_button(
+                                            "mp-retry-models",
+                                            "Try again",
+                                            NvButtonVariant::Secondary,
+                                            NvButtonSize::Sm,
+                                            None,
+                                            None,
+                                            &t,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.fetch_models_for_provider(
+                                                selected_provider,
+                                                true,
+                                                cx,
+                                            );
+                                        })),
+                                    ),
+                            ),
+                    );
+                }
+                ModelFetchState::Loaded(models) => {
+                    for model in models {
+                        let is_active =
+                            active_provider == selected_provider && active_model == model.id;
+                        let mid = model.id.clone();
+                        let label_differs = model.label != model.id;
+                        models_col = models_col.child(
+                            div()
+                                .id(SharedString::from(format!("mp-model-{}", model.id)))
+                                .w_full()
+                                .px(px(12.0))
+                                .py(px(10.0))
+                                .rounded(px(R_MD))
+                                .bg(if is_active { t.accent_soft } else { t.surface_2 })
+                                .border_1()
+                                .border_color(if is_active { t.accent } else { t.border })
+                                .hover(|s| s.bg(t.surface_hover))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.state.apply_model_picker_selection(
+                                        selected_provider,
+                                        &mid,
+                                        apply_all,
+                                    );
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(t.text)
+                                                .child(if label_differs {
+                                                    model.label
+                                                } else {
+                                                    model.id.clone()
+                                                }),
+                                        )
+                                        .when(label_differs, |d| {
+                                            d.child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(t.text_3)
+                                                    .child(model.id),
+                                            )
+                                        }),
+                                )
+                                .when(is_active, |d| {
+                                    d.child(nv_badge("Active", NvBadgeTone::Accent, true, &t))
+                                }),
+                        );
+                    }
+                }
             }
 
             let body = div()

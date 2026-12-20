@@ -356,6 +356,46 @@ fn build_cli_invocation_covers_grok_antigravity_muse_and_pi() {
 }
 
 #[test]
+fn real_model_parsers_handle_agy_openai_anthropic_gemini_and_ollama() {
+    use nomibot_agent::{
+        parse_anthropic_models_json, parse_cli_models_output, parse_gemini_models_json,
+        parse_ollama_tags_json, parse_openai_models_json,
+    };
+
+    let agy_raw = "\r⠋ Fetching available models...\r⠙ Fetching available models...\rgemini-4-neon-high            Gemini Neon (High)\nclaude-opus-5-5-high          Claude Opus 5.5 (High)\n";
+    let agy_models = parse_cli_models_output(agy_raw);
+    assert_eq!(agy_models.len(), 2);
+    assert_eq!(agy_models[0].id, "gemini-4-neon-high");
+    assert_eq!(agy_models[0].label, "Gemini Neon (High)");
+    assert_eq!(agy_models[1].id, "claude-opus-5-5-high");
+
+    let openai = parse_openai_models_json(r#"{"data":[{"id":"gpt-5"},{"id":"o3"}]}"#).unwrap();
+    assert_eq!(openai.len(), 2);
+    assert_eq!(openai[0].id, "gpt-5");
+
+    let anthropic = parse_anthropic_models_json(
+        r#"{"data":[{"id":"claude-sonnet-4-20250514","display_name":"Claude Sonnet 4"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(anthropic[0].id, "claude-sonnet-4-20250514");
+    assert_eq!(anthropic[0].label, "Claude Sonnet 4");
+
+    let gemini = parse_gemini_models_json(
+        r#"{"models":[{"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(gemini[0].id, "gemini-2.5-pro");
+    assert_eq!(gemini[0].label, "Gemini 2.5 Pro");
+
+    let ollama = parse_ollama_tags_json(
+        r#"{"models":[{"name":"llama3.2:latest"},{"name":"qwen2.5-coder:14b"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(ollama.len(), 2);
+    assert_eq!(ollama[0].id, "llama3.2:latest");
+}
+
+#[test]
 fn build_cli_invocation_selects_native_streaming_protocol_and_custom_override() {
     use nomibot_agent::{build_cli_invocation, CliProtocol};
 

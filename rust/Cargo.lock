@@ -3830,6 +3830,7 @@ dependencies = [
  "nomibot-llm",
  "nomibot-plugins",
  "nomibot-storage",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",

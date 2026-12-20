@@ -14,7 +14,7 @@ use crate::ds::primitives::{nv_badge, nv_button, NvBadgeTone, NvButtonSize, NvBu
 use crate::ds::tokens::{
     apply_nomi_theme, runtime_label, CrewId, NomiTokens, R_PILL, R_SM, TEXT_META,
 };
-use crate::state::{ComposerMode, CrewFilter, NavPage, RailTab};
+use crate::state::{CrewFilter, NavPage, RailTab};
 use crate::NomiBotApp;
 
 impl NomiBotApp {
@@ -837,41 +837,6 @@ impl NomiBotApp {
             .unwrap_or_else(|| "llama3.2".into());
         let model_label = format!("{provider_label} · {model_id}");
 
-        let mode_chip = |id: &'static str, label: &'static str, mode: ComposerMode| {
-            let active = self.state.composer_mode == mode;
-            div()
-                .id(id)
-                .h(px(26.0))
-                .px(px(9.0))
-                .rounded(px(R_SM))
-                .bg(if active {
-                    t.surface_2
-                } else {
-                    gpui::rgba(0x00000000).into()
-                })
-                .border_1()
-                .border_color(if active {
-                    t.border_strong
-                } else {
-                    gpui::rgba(0x00000000).into()
-                })
-                .hover(|s| s.bg(t.surface_hover))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(if active { t.text } else { t.text_3 })
-                        .child(label),
-                )
-        };
-
         let left = div()
             .flex()
             .items_center()
@@ -895,35 +860,6 @@ impl NomiBotApp {
             )
             .child(
                 div()
-                    .p(px(2.0))
-                    .rounded(px(R_SM))
-                    .bg(t.bg)
-                    .border_1()
-                    .border_color(t.border)
-                    .flex()
-                    .items_center()
-                    .gap(px(2.0))
-                    .child(mode_chip("cm-chat", "Chat", ComposerMode::Chat).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.state.composer_mode = ComposerMode::Chat;
-                            cx.notify();
-                        },
-                    )))
-                    .child(mode_chip("cm-plan", "Plan", ComposerMode::Plan).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.state.composer_mode = ComposerMode::Plan;
-                            cx.notify();
-                        },
-                    )))
-                    .child(mode_chip("cm-acp", "ACP", ComposerMode::Acp).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.state.composer_mode = ComposerMode::Acp;
-                            cx.notify();
-                        },
-                    ))),
-            )
-            .child(
-                div()
                     .id("cmp-model")
                     .px(px(9.0))
                     .h(px(26.0))
@@ -937,8 +873,7 @@ impl NomiBotApp {
                     .items_center()
                     .gap(px(5.0))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.open_model_picker();
-                        cx.notify();
+                        this.open_model_picker_dialog(cx);
                     }))
                     .child(
                         Icon::new(IconName::Settings)

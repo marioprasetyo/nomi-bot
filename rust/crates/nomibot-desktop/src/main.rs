@@ -282,6 +282,71 @@ impl NomiBotApp {
         cx.notify();
     }
 
+    pub fn open_model_picker_dialog(&mut self, cx: &mut Context<Self>) {
+        self.state.open_model_picker();
+        let prov = self.state.model_picker_provider;
+        self.fetch_models_for_provider(prov, false, cx);
+        cx.notify();
+    }
+
+    pub fn fetch_models_for_provider(
+        &mut self,
+        provider: state::ModelPickerProvider,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !force
+            && matches!(
+                self.state.model_picker_cache.get(&provider),
+                Some(state::ModelFetchState::Loading | state::ModelFetchState::Loaded(_))
+            )
+        {
+            return;
+        }
+        self.state
+            .model_picker_cache
+            .insert(provider, state::ModelFetchState::Loading);
+        cx.notify();
+
+        let runtime = self.state.runtime.clone();
+        let api_params = match provider {
+            state::ModelPickerProvider::Api(kind) => Some(self.state.api_provider_fetch_params(kind)),
+            state::ModelPickerProvider::Cli(_) => None,
+        };
+
+        cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    match provider {
+                        state::ModelPickerProvider::Cli(flavor) => {
+                            nomibot_agent::fetch_cli_models(flavor).await
+                        }
+                        state::ModelPickerProvider::Api(kind) => {
+                            let (base_url, api_key) = api_params.unwrap_or_default();
+                            nomibot_agent::fetch_api_models(kind, &base_url, api_key.as_deref())
+                                .await
+                        }
+                    }
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("Model fetch failed: {e}")));
+
+            let _ = this.update(cx, |app, cx| {
+                let next = match result {
+                    Ok(models) if !models.is_empty() => state::ModelFetchState::Loaded(models),
+                    Ok(_) => state::ModelFetchState::Error(format!(
+                        "{} returned no available models.",
+                        provider.label()
+                    )),
+                    Err(err) => state::ModelFetchState::Error(err),
+                };
+                app.state.model_picker_cache.insert(provider, next);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn open_permission_guide(
         &mut self,
         kind: ComputerPermissionKind,
