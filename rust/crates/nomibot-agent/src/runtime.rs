@@ -58,6 +58,7 @@ pub enum CliProtocol {
     CodexJsonl,
     GeminiStreamJson,
     OpenCodeJson,
+    AntigravityStreamJson,
     PiJson,
     AcpJsonRpc,
 }
@@ -128,8 +129,8 @@ const SUBSCRIPTION_SPECS: &[CliSubscriptionSpec] = &[
         plan_hint: "Google Antigravity CLI & agentic coding runtime",
         binary: "agy",
         install_hint: "brew install --cask antigravity",
-        login_cmd: "agy auth login",
-        default_model: "gemini-2.5-pro",
+        login_cmd: "agy",
+        default_model: "default",
     },
     CliSubscriptionSpec {
         flavor: AcpFlavor::ClaudeCode,
@@ -441,6 +442,24 @@ pub fn build_cli_invocation(
             ],
             stdin_payload: None,
         },
+        AcpFlavor::Antigravity => {
+            let mut args = vec![
+                "-p".to_owned(),
+                "--output-format".to_owned(),
+                "stream-json".to_owned(),
+            ];
+            if !model.trim().is_empty() && model != "default" {
+                args.push("--model".to_owned());
+                args.push(model.to_owned());
+            }
+            args.push(prompt.to_owned());
+            CliInvocation {
+                protocol: CliProtocol::AntigravityStreamJson,
+                bin: "agy".to_owned(),
+                args,
+                stdin_payload: None,
+            }
+        }
         AcpFlavor::Pi => {
             let mut args = vec!["--mode".to_owned(), "json".to_owned()];
             if !model.trim().is_empty() && model != "default" {
@@ -634,6 +653,92 @@ pub fn parse_cli_stream_line(protocol: CliProtocol, raw: &str) -> Option<CliStre
                 _ => None,
             }
         }
+        CliProtocol::AntigravityStreamJson => {
+            let kind = msg.get("type").and_then(Value::as_str)?;
+            match kind {
+                "stream_event" => {
+                    let event = msg.get("event")?;
+                    if event.get("type").and_then(Value::as_str) == Some("content_block_delta") {
+                        let delta = event.get("delta")?;
+                        match delta.get("type").and_then(Value::as_str) {
+                            Some("text_delta") => delta
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .map(|s| CliStreamEvent::TextDelta(s.to_owned())),
+                            Some("thinking_delta") => delta
+                                .get("thinking")
+                                .and_then(Value::as_str)
+                                .map(|s| CliStreamEvent::ThinkingDelta(s.to_owned())),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                }
+                "message" => {
+                    let role = msg.get("role").and_then(Value::as_str).unwrap_or("assistant");
+                    if role != "assistant" && role != "model" {
+                        return None;
+                    }
+                    let content = msg.get("content").and_then(Value::as_str)?;
+                    if msg.get("delta").and_then(Value::as_bool).unwrap_or(false) {
+                        Some(CliStreamEvent::TextDelta(content.to_owned()))
+                    } else {
+                        Some(CliStreamEvent::FallbackText(content.to_owned()))
+                    }
+                }
+                "assistant" => {
+                    let blocks = msg.get("message")?.get("content")?.as_array()?;
+                    let mut text = String::new();
+                    for b in blocks {
+                        if b.get("type").and_then(Value::as_str) == Some("text") {
+                            if let Some(t) = b.get("text").and_then(Value::as_str) {
+                                text.push_str(t);
+                            }
+                        }
+                    }
+                    if text.is_empty() {
+                        None
+                    } else {
+                        Some(CliStreamEvent::FallbackText(text))
+                    }
+                }
+                "text" => msg
+                    .get("text")
+                    .or_else(|| msg.get("delta"))
+                    .or_else(|| msg.get("content"))
+                    .and_then(Value::as_str)
+                    .map(|s| CliStreamEvent::TextDelta(s.to_owned())),
+                "thinking" => msg
+                    .get("thinking")
+                    .or_else(|| msg.get("text"))
+                    .and_then(Value::as_str)
+                    .map(|s| CliStreamEvent::ThinkingDelta(s.to_owned())),
+                "result" => {
+                    let is_err = msg.get("is_error").and_then(Value::as_bool).unwrap_or(false)
+                        || msg.get("status").and_then(Value::as_str) == Some("error");
+                    if is_err {
+                        let err_msg = msg
+                            .get("error")
+                            .or_else(|| msg.get("result"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("Antigravity CLI returned an error.");
+                        Some(CliStreamEvent::Error(err_msg.to_owned()))
+                    } else {
+                        Some(CliStreamEvent::Done)
+                    }
+                }
+                "error" => {
+                    let err_msg = msg
+                        .get("message")
+                        .or_else(|| msg.get("error"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Antigravity CLI error.");
+                    Some(CliStreamEvent::Error(err_msg.to_owned()))
+                }
+                _ => None,
+            }
+        }
         CliProtocol::PiJson => {
             let kind = msg.get("type").and_then(Value::as_str)?;
             match kind {
@@ -752,7 +857,7 @@ impl AcpCliRuntime {
             AcpFlavor::Cursor => ("cursor-agent", &["acp"]),
             AcpFlavor::Cline => ("cline", &["--acp"]),
             AcpFlavor::Grok => ("grok", &["--acp"]),
-            AcpFlavor::Antigravity => ("agy", &["--acp"]),
+            AcpFlavor::Antigravity => ("agy", &["-p", "--output-format", "stream-json"]),
             AcpFlavor::Muse => ("muse", &["--acp"]),
             AcpFlavor::Pi => ("pi", &["--mode", "json"]),
             AcpFlavor::Generic => ("sh", &[]),
@@ -760,14 +865,43 @@ impl AcpCliRuntime {
     }
 }
 
+fn format_crew_cli_prompt(
+    agent: &AgentProfile,
+    user_text: &str,
+    context_refs: &[ContextRef],
+) -> String {
+    let soul = agent.system_soul.trim();
+    if soul.is_empty() && context_refs.is_empty() {
+        return user_text.to_owned();
+    }
+    let mut prompt = String::new();
+    if !soul.is_empty() {
+        prompt.push_str(&format!(
+            "[Crew Persona: {} — {}]\n{}\n\n",
+            agent.name, agent.title, soul
+        ));
+    }
+    if !context_refs.is_empty() {
+        prompt.push_str("[Attached Context]\n");
+        for ctx in context_refs {
+            prompt.push_str(&format!("- {}: {}\n", ctx.label, ctx.uri));
+        }
+        prompt.push('\n');
+    }
+    prompt.push_str(user_text);
+    prompt
+}
+
 #[async_trait]
 impl AgentRuntime for AcpCliRuntime {
     async fn run_turn(&self, input: TurnInput) -> Result<TurnOutcome, CoreError> {
         let flavor = input.agent.acp_flavor.unwrap_or(AcpFlavor::Generic);
+        let crew_prompt =
+            format_crew_cli_prompt(&input.agent, &input.user_text, &input.context_refs);
         let invocation = build_cli_invocation(
             flavor,
             input.agent.acp_command.as_deref(),
-            &input.user_text,
+            &crew_prompt,
             &input.agent.workspace_dir,
             &input.agent.model_id,
         );

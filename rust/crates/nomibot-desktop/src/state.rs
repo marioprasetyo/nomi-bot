@@ -23,6 +23,7 @@ use crate::permissions::{ComputerPermissionsState, PERMISSIONS_COMPLETED_META_KE
 pub const CHAT_PAGE_SIZE: usize = 20;
 pub const SHOWCASE_PAGE_SIZE: usize = 2;
 pub const AGENT_SETUP_COMPLETED_META_KEY: &str = "onboarding.agent_setup_v1";
+pub const DEFAULT_CLI_FLAVOR_META_KEY: &str = "workspace.default_cli_flavor";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DsGalleryTab {
@@ -95,6 +96,7 @@ pub struct DesktopAppState {
     pub last_permissions_poll_ms: u64,
     pub agent_setup_completed: bool,
     pub agent_setup_reopened_from_app: bool,
+    pub default_cli_flavor: Option<AcpFlavor>,
 
     pub active_page: NavPage,
     pub rail_open: bool,
@@ -238,6 +240,12 @@ impl DesktopAppState {
             .flatten()
             .as_deref()
             == Some("1");
+        let default_cli_flavor = engine
+            .storage
+            .get_meta(DEFAULT_CLI_FLAVOR_META_KEY)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<AcpFlavor>(&raw).ok());
 
         let event_rx = engine.subscribe_events_rx();
         let live_rx = engine.subscribe_live_rx();
@@ -254,6 +262,7 @@ impl DesktopAppState {
             last_permissions_poll_ms: 0,
             agent_setup_completed,
             agent_setup_reopened_from_app: false,
+            default_cli_flavor,
             active_page: NavPage::ShowcaseSession,
             rail_open: true,
             rail_tab: RailTab::Crew,
@@ -266,8 +275,12 @@ impl DesktopAppState {
             command_palette_open: false,
             command_query: String::new(),
             new_crew_dialog_open: false,
-            new_crew_runtime: AgentRuntimeKind::Native,
-            new_crew_acp_flavor: AcpFlavor::ClaudeCode,
+            new_crew_runtime: if default_cli_flavor.is_some() {
+                AgentRuntimeKind::AcpCli
+            } else {
+                AgentRuntimeKind::Native
+            },
+            new_crew_acp_flavor: default_cli_flavor.unwrap_or(AcpFlavor::ClaudeCode),
             new_crew_shape: AgentShapeName::Cookie6,
             new_crew_tone: AgentTone::Tide,
             cli_subscriptions: detect_cli_subscriptions(),
@@ -436,13 +449,102 @@ impl DesktopAppState {
     }
 
     pub fn complete_agent_setup_with_provider(&mut self, flavor: AcpFlavor) {
-        self.connect_subscription_crew(flavor);
+        self.apply_cli_provider_to_crew(flavor);
         self.agent_setup_completed = true;
         self.agent_setup_reopened_from_app = false;
         let _ = self
             .engine
             .storage
             .set_meta(AGENT_SETUP_COMPLETED_META_KEY, "1");
+    }
+
+    pub fn apply_cli_provider_to_crew(&mut self, flavor: AcpFlavor) {
+        self.default_cli_flavor = Some(flavor);
+        self.new_crew_runtime = AgentRuntimeKind::AcpCli;
+        self.new_crew_acp_flavor = flavor;
+        if let Ok(raw) = serde_json::to_string(&flavor) {
+            let _ = self
+                .engine
+                .storage
+                .set_meta(DEFAULT_CLI_FLAVOR_META_KEY, &raw);
+        }
+
+        let default_model = subscription_specs()
+            .iter()
+            .find(|s| s.flavor == flavor)
+            .map(|s| s.default_model.to_owned())
+            .unwrap_or_else(|| "default".to_owned());
+        let label = subscription_specs()
+            .iter()
+            .find(|s| s.flavor == flavor)
+            .map(|s| s.label)
+            .unwrap_or_else(|| subscription_crew_defaults(flavor).0);
+
+        let agent_ids: Vec<String> = self
+            .overview
+            .as_ref()
+            .map(|o| o.agents.iter().map(|a| a.agent.id.clone()).collect())
+            .unwrap_or_default();
+
+        for agent_id in &agent_ids {
+            let _ = self.dispatch(Command::UpdateAgent {
+                agent_id: agent_id.clone(),
+                patch: AgentPatch {
+                    runtime_kind: Some(AgentRuntimeKind::AcpCli),
+                    acp_flavor: Some(flavor),
+                    model_id: Some(default_model.clone()),
+                    ..Default::default()
+                },
+            });
+        }
+
+        self.active_page = NavPage::Chats;
+        self.reset_chat_pagination();
+        self.refresh_all();
+        self.toast_message = Some(format!(
+            "Connected {label} to your crew ({} members)",
+            agent_ids.len()
+        ));
+    }
+
+    pub fn set_agent_provider(&mut self, agent_id: &str, flavor: Option<AcpFlavor>) {
+        let patch = match flavor {
+            Some(fl) => {
+                let default_model = subscription_specs()
+                    .iter()
+                    .find(|s| s.flavor == fl)
+                    .map(|s| s.default_model.to_owned())
+                    .unwrap_or_else(|| "default".to_owned());
+                AgentPatch {
+                    runtime_kind: Some(AgentRuntimeKind::AcpCli),
+                    acp_flavor: Some(fl),
+                    model_id: Some(default_model),
+                    ..Default::default()
+                }
+            }
+            None => AgentPatch {
+                runtime_kind: Some(AgentRuntimeKind::Native),
+                ..Default::default()
+            },
+        };
+        if self
+            .dispatch(Command::UpdateAgent {
+                agent_id: agent_id.to_owned(),
+                patch,
+            })
+            .is_ok()
+        {
+            let label = flavor
+                .map(|fl| {
+                    subscription_specs()
+                        .iter()
+                        .find(|s| s.flavor == fl)
+                        .map(|s| s.label)
+                        .unwrap_or_else(|| subscription_crew_defaults(fl).0)
+                })
+                .unwrap_or("Native API");
+            self.toast_message = Some(format!("Switched crew member to {label}"));
+        }
     }
 
     pub fn reopen_agent_setup_screen(&mut self) {
@@ -824,24 +926,7 @@ impl DesktopAppState {
     }
 
     pub fn connect_subscription_crew(&mut self, flavor: AcpFlavor) {
-        if let Some(existing) = self.overview.as_ref().and_then(|o| {
-            o.agents
-                .iter()
-                .find(|a| {
-                    a.agent.runtime_kind == AgentRuntimeKind::AcpCli
-                        && a.agent.acp_flavor == Some(flavor)
-                })
-                .map(|a| a.agent.id.clone())
-        }) {
-            self.selected_agent_id = existing;
-            self.selected_thread_id = None;
-            self.active_page = NavPage::Chats;
-            self.reset_chat_pagination();
-            self.refresh_all();
-            return;
-        }
-        let (name, title, shape, tone) = subscription_crew_defaults(flavor);
-        self.create_crew_member(name, title, AgentRuntimeKind::AcpCli, flavor, shape, tone);
+        self.apply_cli_provider_to_crew(flavor);
     }
 
     pub fn launch_cli_login(&mut self, login_cmd: &str) {
@@ -1553,9 +1638,33 @@ mod tests {
             reopened.complete_agent_setup_with_provider(AcpFlavor::Antigravity);
             assert!(reopened.agent_setup_completed);
             assert!(!reopened.agent_setup_reopened_from_app);
+            assert_eq!(reopened.default_cli_flavor, Some(AcpFlavor::Antigravity));
             assert_eq!(reopened.active_page, NavPage::Chats);
-            let selected = reopened.selected_agent().expect("selected agent");
-            assert_eq!(selected.agent.acp_flavor, Some(AcpFlavor::Antigravity));
+            let agents = &reopened.overview.as_ref().expect("overview").agents;
+            assert!(!agents.is_empty());
+            for a in agents {
+                assert_eq!(a.agent.runtime_kind, AgentRuntimeKind::AcpCli);
+                assert_eq!(a.agent.acp_flavor, Some(AcpFlavor::Antigravity));
+            }
+
+            let first_id = agents[0].agent.id.clone();
+            reopened.set_agent_provider(&first_id, Some(AcpFlavor::ClaudeCode));
+            let updated_first = reopened
+                .overview
+                .as_ref()
+                .unwrap()
+                .agents
+                .iter()
+                .find(|a| a.agent.id == first_id)
+                .unwrap();
+            assert_eq!(updated_first.agent.acp_flavor, Some(AcpFlavor::ClaudeCode));
+        }
+        {
+            let after_restart = DesktopAppState::boot_for_test_at(&dir);
+            assert_eq!(
+                after_restart.default_cli_flavor,
+                Some(AcpFlavor::Antigravity)
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -303,11 +303,36 @@ fn build_cli_invocation_covers_grok_antigravity_muse_and_pi() {
         None,
         "refactor crate",
         "/tmp",
-        "gemini-2.5-pro",
+        "default",
     );
-    assert_eq!(agy.protocol, CliProtocol::AcpJsonRpc);
+    assert_eq!(agy.protocol, CliProtocol::AntigravityStreamJson);
     assert_eq!(agy.bin, "agy");
-    assert!(agy.stdin_payload.is_some());
+    assert!(agy.stdin_payload.is_none());
+    assert!(agy.args.contains(&"-p".to_owned()));
+    assert!(agy.args.contains(&"--output-format".to_owned()));
+    assert!(agy.args.contains(&"stream-json".to_owned()));
+
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::AntigravityStreamJson,
+            r#"{"type":"message","role":"assistant","content":"Hello from agy","delta":true}"#,
+        ),
+        Some(CliStreamEvent::TextDelta("Hello from agy".into()))
+    );
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::AntigravityStreamJson,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Chunk"}}}"#,
+        ),
+        Some(CliStreamEvent::TextDelta("Chunk".into()))
+    );
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::AntigravityStreamJson,
+            r#"{"type":"result","result":"Done"}"#,
+        ),
+        Some(CliStreamEvent::Done)
+    );
 
     let muse = build_cli_invocation(AcpFlavor::Muse, None, "write tests", "/tmp", "default");
     assert_eq!(muse.protocol, CliProtocol::AcpJsonRpc);

@@ -1,10 +1,13 @@
-use gpui::{div, prelude::*, px, relative, AnyElement, ClipboardItem, Context, FontWeight};
+use gpui::{
+    div, prelude::*, px, relative, AnyElement, ClipboardItem, Context, FontWeight, SharedString,
+};
 use gpui_component::IconName;
+use nomibot_core::{AcpFlavor, AgentRuntimeKind};
 
 use crate::ds::blocks::nv_agent_shape;
 use crate::ds::primitives::{
-    nv_badge, nv_button, nv_card, NvBadgeTone, NvButtonSize, NvButtonVariant, NvCardElevation,
-    NvCardPadding,
+    nv_badge, nv_button, nv_card, nv_choice_chip, NvBadgeTone, NvButtonSize, NvButtonVariant,
+    NvCardElevation, NvCardPadding,
 };
 use crate::ds::shells::{nv_scroll_y_stretch, nv_top_bar};
 use crate::ds::tokens::{
@@ -196,6 +199,71 @@ impl NomiBotApp {
                             &t,
                         )),
                 )
+                .child({
+                    let agent_id = a.agent.id.clone();
+                    let active_flavor = if a.agent.runtime_kind == AgentRuntimeKind::AcpCli {
+                        a.agent.acp_flavor
+                    } else {
+                        None
+                    };
+                    let options: &[(Option<AcpFlavor>, &str)] = &[
+                        (Some(AcpFlavor::Antigravity), "Antigravity"),
+                        (Some(AcpFlavor::Codex), "Codex"),
+                        (Some(AcpFlavor::Grok), "Grok Build"),
+                        (Some(AcpFlavor::ClaudeCode), "Claude"),
+                        (Some(AcpFlavor::Muse), "Muse"),
+                        (Some(AcpFlavor::OpenCode), "OpenCode"),
+                        (Some(AcpFlavor::Pi), "Pi"),
+                        (None, "Native API"),
+                    ];
+                    let mut chips = div().flex().flex_wrap().gap(px(5.0));
+                    for &(fl, label) in options {
+                        let aid = agent_id.clone();
+                        chips = chips.child(
+                            nv_choice_chip(
+                                SharedString::from(format!("insp-rt-{label}")),
+                                label,
+                                None,
+                                active_flavor == fl,
+                                &t,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state.set_agent_provider(&aid, fl);
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    let mut section = nv_card(NvCardElevation::Flat, NvCardPadding::Sm, &t)
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(TEXT_META))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_3)
+                                .child("Crew Runtime"),
+                        )
+                        .child(chips);
+                    if let Some(fl) = active_flavor {
+                        section = section.child(
+                            nv_button(
+                                "insp-apply-all-crew",
+                                "Apply to all crew",
+                                NvButtonVariant::Secondary,
+                                NvButtonSize::Sm,
+                                None,
+                                None,
+                                &t,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state.apply_cli_provider_to_crew(fl);
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    section
+                })
                 .child(
                     div()
                         .flex()

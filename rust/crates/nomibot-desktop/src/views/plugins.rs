@@ -309,7 +309,10 @@ impl NomiBotApp {
                 for (i, sub) in subs.into_iter().enumerate() {
                     let installed = sub.binary_path.is_some();
                     let ready = installed && sub.authenticated;
-                    let (badge_text, badge_tone) = if ready {
+                    let is_active_for_crew = self.state.default_cli_flavor == Some(sub.spec.flavor);
+                    let (badge_text, badge_tone) = if is_active_for_crew {
+                        ("Active for Crew", NvBadgeTone::Accent)
+                    } else if ready {
                         ("Ready", NvBadgeTone::Accent)
                     } else if installed {
                         ("Sign in", NvBadgeTone::Warn)

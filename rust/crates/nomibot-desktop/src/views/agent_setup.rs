@@ -207,7 +207,7 @@ impl NomiBotApp {
                         div()
                             .text_size(px(13.0))
                             .text_color(t.text_3)
-                            .child("Connect Codex, Grok Build, Antigravity, Claude, Muse, OpenCode, or Pi."),
+                            .child("Connecting a provider powers your entire crew (Atlas, Koda, Sora, and any new crew you add)."),
                     ),
             )
             .child(
@@ -319,7 +319,11 @@ impl NomiBotApp {
         actions = actions.child(
             nv_button(
                 SharedString::from(format!("setup-connect-{slug}")),
-                "Connect",
+                if self.state.default_cli_flavor == Some(flavor) {
+                    "Active for Crew"
+                } else {
+                    "Use with Crew"
+                },
                 if installed && authenticated {
                     NvButtonVariant::Primary
                 } else {
