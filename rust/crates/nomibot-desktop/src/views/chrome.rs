@@ -829,11 +829,13 @@ impl NomiBotApp {
         cx: &mut Context<Self>,
     ) -> (AnyElement, AnyElement) {
         let t = NomiTokens::for_mode(self.state.dark_mode);
-        let model_label = self
+        let provider_label = self.state.active_model_picker_provider().label();
+        let model_id = self
             .state
             .selected_agent()
             .map(|a| a.agent.model_id.clone())
             .unwrap_or_else(|| "llama3.2".into());
+        let model_label = format!("{provider_label} · {model_id}");
 
         let mode_chip = |id: &'static str, label: &'static str, mode: ComposerMode| {
             let active = self.state.composer_mode == mode;
@@ -923,31 +925,38 @@ impl NomiBotApp {
             .child(
                 div()
                     .id("cmp-model")
-                    .px(px(8.0))
+                    .px(px(9.0))
                     .h(px(26.0))
                     .rounded(px(R_SM))
-                    .hover(|s| s.bg(t.surface_hover))
+                    .bg(t.surface_2)
+                    .border_1()
+                    .border_color(t.border)
+                    .hover(|s| s.bg(t.surface_hover).border_color(t.border_strong))
                     .cursor_pointer()
                     .flex()
                     .items_center()
                     .gap(px(5.0))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.active_page = NavPage::Plugins;
-                        this.state.active_plugin_tab = crate::state::PluginTab::Providers;
-                        this.state.refresh_all();
+                        this.state.open_model_picker();
                         cx.notify();
                     }))
                     .child(
                         Icon::new(IconName::Settings)
                             .size(px(12.0))
-                            .text_color(t.text_3),
+                            .text_color(t.accent_text),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(t.text_2)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text)
                             .truncate()
                             .child(model_label),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(px(11.5))
+                            .text_color(t.text_3),
                     ),
             )
             .into_any_element();

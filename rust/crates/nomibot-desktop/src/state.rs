@@ -85,6 +85,128 @@ pub enum PluginTab {
     Memory,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelPickerProvider {
+    Cli(AcpFlavor),
+    Api(ProviderKind),
+}
+
+impl ModelPickerProvider {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cli(AcpFlavor::Antigravity) => "Antigravity",
+            Self::Cli(AcpFlavor::Codex) => "Codex",
+            Self::Cli(AcpFlavor::Grok) => "Grok Build",
+            Self::Cli(AcpFlavor::ClaudeCode) => "Claude",
+            Self::Cli(AcpFlavor::Muse) => "Muse",
+            Self::Cli(AcpFlavor::OpenCode) => "OpenCode",
+            Self::Cli(AcpFlavor::Pi) => "Pi",
+            Self::Cli(AcpFlavor::GeminiCli) => "Gemini CLI",
+            Self::Cli(_) => "External CLI",
+            Self::Api(ProviderKind::Ollama) => "Ollama (Local)",
+            Self::Api(ProviderKind::Anthropic) => "Anthropic API",
+            Self::Api(ProviderKind::OpenAiCompatible) => "OpenAI API",
+            Self::Api(ProviderKind::Gemini) => "Gemini API",
+            Self::Api(ProviderKind::DeepSeek) => "DeepSeek API",
+            Self::Api(_) => "Custom API",
+        }
+    }
+}
+
+pub const MODEL_PICKER_CLI_PROVIDERS: &[ModelPickerProvider] = &[
+    ModelPickerProvider::Cli(AcpFlavor::Antigravity),
+    ModelPickerProvider::Cli(AcpFlavor::Codex),
+    ModelPickerProvider::Cli(AcpFlavor::Grok),
+    ModelPickerProvider::Cli(AcpFlavor::ClaudeCode),
+    ModelPickerProvider::Cli(AcpFlavor::Muse),
+    ModelPickerProvider::Cli(AcpFlavor::OpenCode),
+    ModelPickerProvider::Cli(AcpFlavor::Pi),
+    ModelPickerProvider::Cli(AcpFlavor::GeminiCli),
+];
+
+pub const MODEL_PICKER_API_PROVIDERS: &[ModelPickerProvider] = &[
+    ModelPickerProvider::Api(ProviderKind::Ollama),
+    ModelPickerProvider::Api(ProviderKind::Anthropic),
+    ModelPickerProvider::Api(ProviderKind::OpenAiCompatible),
+    ModelPickerProvider::Api(ProviderKind::Gemini),
+    ModelPickerProvider::Api(ProviderKind::DeepSeek),
+];
+
+pub fn available_models_for_provider(
+    provider: ModelPickerProvider,
+) -> &'static [(&'static str, &'static str)] {
+    match provider {
+        ModelPickerProvider::Cli(AcpFlavor::Antigravity) => &[
+            ("default", "Antigravity configured default model"),
+            ("gemini-2.5-pro", "Gemini 2.5 Pro · Deep coding & architecture"),
+            ("gemini-2.5-flash", "Gemini 2.5 Flash · Fast iteration"),
+            ("claude-sonnet-4-5", "Claude Sonnet 4.5 via Antigravity"),
+            ("claude-opus-4", "Claude Opus 4 via Antigravity"),
+        ],
+        ModelPickerProvider::Cli(AcpFlavor::Codex) => &[
+            ("gpt-5", "GPT-5 · Flagship coding & reasoning"),
+            ("gpt-5-codex", "GPT-5 Codex · Agentic software engineering"),
+            ("o3", "o3 · Deep multi-step reasoning"),
+            ("o4-mini", "o4-mini · Fast coding & triage"),
+        ],
+        ModelPickerProvider::Cli(AcpFlavor::Grok) => &[
+            ("grok-code-fast-1", "Grok Code Fast 1 · Autonomous build"),
+            ("grok-4", "Grok 4 · Deep reasoning & planning"),
+            ("grok-3-mini", "Grok 3 Mini · Fast lightweight turns"),
+        ],
+        ModelPickerProvider::Cli(AcpFlavor::ClaudeCode) => &[
+            ("sonnet", "Claude Sonnet · Balanced everyday coding"),
+            ("opus", "Claude Opus · Complex architecture & debugging"),
+            ("haiku", "Claude Haiku · Ultra-fast quick tasks"),
+        ],
+        ModelPickerProvider::Cli(AcpFlavor::Muse) => &[
+            ("default", "Muse configured default"),
+            ("muse-coder", "Muse Coder · Multi-file edits"),
+            ("muse-fast", "Muse Fast · Rapid feedback"),
+        ],
+        ModelPickerProvider::Cli(AcpFlavor::OpenCode) => &[
+            ("default", "OpenCode configured default"),
+            ("claude-sonnet-4-5", "Claude Sonnet 4.5"),
+            ("gpt-5", "GPT-5"),
+            ("gemini-2.5-pro", "Gemini 2.5 Pro"),
+        ],
+        ModelPickerProvider::Cli(AcpFlavor::Pi) => &[
+            ("default", "Pi configured default"),
+            ("claude-sonnet-4-5", "Claude Sonnet 4.5"),
+            ("gpt-5", "GPT-5"),
+        ],
+        ModelPickerProvider::Cli(AcpFlavor::GeminiCli) => &[
+            ("gemini-2.5-pro", "Gemini 2.5 Pro · Deep reasoning"),
+            ("gemini-2.5-flash", "Gemini 2.5 Flash · Fast responses"),
+        ],
+        ModelPickerProvider::Cli(_) => &[("default", "CLI default model")],
+        ModelPickerProvider::Api(ProviderKind::Ollama) => &[
+            ("llama3.2", "Llama 3.2 · Fast local general model"),
+            ("qwen2.5-coder:14b", "Qwen 2.5 Coder 14B · Local coding"),
+            ("deepseek-r1:8b", "DeepSeek R1 8B · Local reasoning"),
+        ],
+        ModelPickerProvider::Api(ProviderKind::Anthropic) => &[
+            ("claude-sonnet-4-20250514", "Claude Sonnet 4 · Balanced coding"),
+            ("claude-opus-4-20250514", "Claude Opus 4 · Maximum capability"),
+            ("claude-3-5-haiku-latest", "Claude 3.5 Haiku · Fast & low cost"),
+        ],
+        ModelPickerProvider::Api(ProviderKind::OpenAiCompatible) => &[
+            ("gpt-4.1", "GPT-4.1 · Strong coding & instruction following"),
+            ("gpt-5", "GPT-5 · Flagship reasoning"),
+            ("o4-mini", "o4-mini · Fast reasoning"),
+        ],
+        ModelPickerProvider::Api(ProviderKind::Gemini) => &[
+            ("gemini-2.5-pro", "Gemini 2.5 Pro · Long context & coding"),
+            ("gemini-2.5-flash", "Gemini 2.5 Flash · Low latency"),
+        ],
+        ModelPickerProvider::Api(ProviderKind::DeepSeek) => &[
+            ("deepseek-chat", "DeepSeek V3 · Fast coding & chat"),
+            ("deepseek-reasoner", "DeepSeek R1 · Deep chain-of-thought"),
+        ],
+        ModelPickerProvider::Api(_) => &[("default", "Provider default model")],
+    }
+}
+
 pub struct DesktopAppState {
     pub runtime: Arc<Runtime>,
     pub engine: Arc<NomiBotEngine>,
@@ -112,6 +234,9 @@ pub struct DesktopAppState {
 
     pub command_palette_open: bool,
     pub command_query: String,
+    pub model_picker_open: bool,
+    pub model_picker_provider: ModelPickerProvider,
+    pub model_picker_apply_all: bool,
     pub new_crew_dialog_open: bool,
     pub new_crew_runtime: AgentRuntimeKind,
     pub new_crew_acp_flavor: AcpFlavor,
@@ -287,6 +412,11 @@ impl DesktopAppState {
             dark_mode: true,
             command_palette_open: false,
             command_query: String::new(),
+            model_picker_open: false,
+            model_picker_provider: default_cli_flavor
+                .map(ModelPickerProvider::Cli)
+                .unwrap_or(ModelPickerProvider::Cli(AcpFlavor::Antigravity)),
+            model_picker_apply_all: false,
             new_crew_dialog_open: false,
             new_crew_runtime: if default_cli_flavor.is_some() {
                 AgentRuntimeKind::AcpCli
@@ -593,6 +723,100 @@ impl DesktopAppState {
         self.antigravity_auth_code_saved = false;
         self.cli_subscriptions = detect_cli_subscriptions();
         self.toast_message = Some("Cleared saved Antigravity auth code.".into());
+    }
+
+    pub fn active_model_picker_provider(&self) -> ModelPickerProvider {
+        if let Some(a) = self.selected_agent() {
+            if a.agent.runtime_kind == AgentRuntimeKind::AcpCli {
+                if let Some(fl) = a.agent.acp_flavor {
+                    return ModelPickerProvider::Cli(fl);
+                }
+            }
+            return match a.agent.provider_id.as_str() {
+                "anthropic" => ModelPickerProvider::Api(ProviderKind::Anthropic),
+                "openai" => ModelPickerProvider::Api(ProviderKind::OpenAiCompatible),
+                "gemini" => ModelPickerProvider::Api(ProviderKind::Gemini),
+                "deepseek" => ModelPickerProvider::Api(ProviderKind::DeepSeek),
+                _ => ModelPickerProvider::Api(ProviderKind::Ollama),
+            };
+        }
+        self.default_cli_flavor
+            .map(ModelPickerProvider::Cli)
+            .unwrap_or(ModelPickerProvider::Cli(AcpFlavor::Antigravity))
+    }
+
+    pub fn open_model_picker(&mut self) {
+        self.model_picker_provider = self.active_model_picker_provider();
+        self.model_picker_open = true;
+    }
+
+    pub fn apply_model_picker_selection(
+        &mut self,
+        provider: ModelPickerProvider,
+        model_id: &str,
+        apply_to_all: bool,
+    ) {
+        let target_ids: Vec<String> = if apply_to_all {
+            self.overview
+                .as_ref()
+                .map(|o| o.agents.iter().map(|a| a.agent.id.clone()).collect())
+                .unwrap_or_default()
+        } else {
+            vec![self.selected_agent_id.clone()]
+        };
+
+        let patch = match provider {
+            ModelPickerProvider::Cli(fl) => {
+                if apply_to_all {
+                    self.default_cli_flavor = Some(fl);
+                    self.new_crew_runtime = AgentRuntimeKind::AcpCli;
+                    self.new_crew_acp_flavor = fl;
+                    if let Ok(raw) = serde_json::to_string(&fl) {
+                        let _ = self
+                            .engine
+                            .storage
+                            .set_meta(DEFAULT_CLI_FLAVOR_META_KEY, &raw);
+                    }
+                }
+                AgentPatch {
+                    runtime_kind: Some(AgentRuntimeKind::AcpCli),
+                    acp_flavor: Some(fl),
+                    model_id: Some(model_id.to_owned()),
+                    ..Default::default()
+                }
+            }
+            ModelPickerProvider::Api(kind) => {
+                let preset = provider_preset_defaults(kind);
+                AgentPatch {
+                    runtime_kind: Some(AgentRuntimeKind::Native),
+                    provider_id: Some(preset.id.to_owned()),
+                    model_id: Some(model_id.to_owned()),
+                    ..Default::default()
+                }
+            }
+        };
+
+        for id in &target_ids {
+            let _ = self.dispatch(Command::UpdateAgent {
+                agent_id: id.clone(),
+                patch: patch.clone(),
+            });
+        }
+
+        self.model_picker_provider = provider;
+        self.model_picker_open = false;
+        self.refresh_all();
+        let scope = if apply_to_all {
+            format!("all {} crew members", target_ids.len())
+        } else {
+            self.selected_agent()
+                .map(|a| a.agent.name.clone())
+                .unwrap_or_else(|| "crew".into())
+        };
+        self.toast_message = Some(format!(
+            "Set {scope} to {} · {model_id}",
+            provider.label()
+        ));
     }
 
     pub fn drain_streams(&mut self) -> bool {
@@ -1733,5 +1957,43 @@ mod tests {
             assert!(!reopened.antigravity_auth_code_saved);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn model_picker_lists_models_and_updates_selected_or_all_crew() {
+        let mut state = DesktopAppState::boot_for_test();
+        let agy_models = available_models_for_provider(ModelPickerProvider::Cli(
+            AcpFlavor::Antigravity,
+        ));
+        assert!(agy_models.iter().any(|(m, _)| *m == "gemini-2.5-pro"));
+        let codex_models =
+            available_models_for_provider(ModelPickerProvider::Cli(AcpFlavor::Codex));
+        assert!(codex_models.iter().any(|(m, _)| *m == "gpt-5"));
+
+        state.open_model_picker();
+        assert!(state.model_picker_open);
+
+        state.apply_model_picker_selection(
+            ModelPickerProvider::Cli(AcpFlavor::Antigravity),
+            "gemini-2.5-pro",
+            false,
+        );
+        assert!(!state.model_picker_open);
+        let selected = state.selected_agent().expect("selected agent");
+        assert_eq!(selected.agent.runtime_kind, AgentRuntimeKind::AcpCli);
+        assert_eq!(selected.agent.acp_flavor, Some(AcpFlavor::Antigravity));
+        assert_eq!(selected.agent.model_id, "gemini-2.5-pro");
+
+        state.apply_model_picker_selection(
+            ModelPickerProvider::Cli(AcpFlavor::ClaudeCode),
+            "opus",
+            true,
+        );
+        let agents = &state.overview.as_ref().expect("overview").agents;
+        for a in agents {
+            assert_eq!(a.agent.runtime_kind, AgentRuntimeKind::AcpCli);
+            assert_eq!(a.agent.acp_flavor, Some(AcpFlavor::ClaudeCode));
+            assert_eq!(a.agent.model_id, "opus");
+        }
     }
 }
