@@ -1,4 +1,6 @@
-use nomibot_agent::{detect_cli_subscriptions, subscription_specs, CliSubscriptionStatus};
+use nomibot_agent::{
+    detect_cli_subscriptions, subscription_specs, CliSubscriptionStatus, DiscoveredModel,
+};
 use nomibot_core::*;
 use nomibot_engine::{EngineConfig, EngineGatewayAdapter, NomiBotEngine};
 use nomibot_host_gateway::{build_gateway_router, GatewayState};
@@ -18,9 +20,14 @@ use crate::ds::blocks::{
 };
 use crate::ds::shapes::{resolve_agent_look, AgentShapeName, AgentTone};
 use crate::ds::tokens::CrewId;
+use crate::permissions::{ComputerPermissionsState, PERMISSIONS_COMPLETED_META_KEY};
 
 pub const CHAT_PAGE_SIZE: usize = 20;
 pub const SHOWCASE_PAGE_SIZE: usize = 2;
+pub const AGENT_SETUP_COMPLETED_META_KEY: &str = "onboarding.agent_setup_v1";
+pub const DEFAULT_CLI_FLAVOR_META_KEY: &str = "workspace.default_cli_flavor";
+pub const SESSION_MODEL_SELECTION_META_KEY: &str = "workspace.session_model_selection";
+pub const ANTIGRAVITY_AUTH_CODE_META_KEY: &str = "provider.antigravity.auth_code";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DsGalleryTab {
@@ -36,6 +43,8 @@ pub struct ComposerAttachment {
     pub id: String,
     pub name: String,
     pub detail: String,
+    pub path: std::path::PathBuf,
+    pub size_bytes: u64,
     pub status: FileChipStatus,
 }
 
@@ -45,11 +54,57 @@ pub enum NavPage {
     ShowcaseSession,
     Chats,
     Channels,
+    WorkspaceHub,
     Scout,
     Workflows,
     Plugins,
     Host,
     DesignSystem,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceHubTab {
+    Account,
+    Scout,
+    Workflows,
+    Plugins,
+    Host,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StudioProjectKind {
+    Video,
+    Presentation,
+    Code,
+}
+
+impl StudioProjectKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Video => "Video",
+            Self::Presentation => "Presentation",
+            Self::Code => "Code",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StudioFilter {
+    All,
+    Video,
+    Presentation,
+    Code,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StudioProjectSession {
+    pub id: String,
+    pub title: String,
+    pub kind: StudioProjectKind,
+    pub subtitle: String,
+    pub updated_label: String,
+    pub agent_id: String,
+    pub thread_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,13 +120,6 @@ pub enum CrewFilter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ComposerMode {
-    Chat,
-    Plan,
-    Acp,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginTab {
     Providers,
     Tools,
@@ -81,6 +129,61 @@ pub enum PluginTab {
     Memory,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ModelPickerProvider {
+    Cli(AcpFlavor),
+    Api(ProviderKind),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelFetchState {
+    Idle,
+    Loading,
+    Loaded(Vec<DiscoveredModel>),
+    Error(String),
+}
+
+impl ModelPickerProvider {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cli(AcpFlavor::Antigravity) => "Antigravity",
+            Self::Cli(AcpFlavor::Codex) => "Codex",
+            Self::Cli(AcpFlavor::Grok) => "Grok Build",
+            Self::Cli(AcpFlavor::ClaudeCode) => "Claude",
+            Self::Cli(AcpFlavor::Muse) => "Muse",
+            Self::Cli(AcpFlavor::OpenCode) => "OpenCode",
+            Self::Cli(AcpFlavor::Pi) => "Pi",
+            Self::Cli(AcpFlavor::GeminiCli) => "Gemini CLI",
+            Self::Cli(_) => "External CLI",
+            Self::Api(ProviderKind::Ollama) => "Ollama (Local)",
+            Self::Api(ProviderKind::Anthropic) => "Anthropic API",
+            Self::Api(ProviderKind::OpenAiCompatible) => "OpenAI API",
+            Self::Api(ProviderKind::Gemini) => "Gemini API",
+            Self::Api(ProviderKind::DeepSeek) => "DeepSeek API",
+            Self::Api(_) => "Custom API",
+        }
+    }
+}
+
+pub const MODEL_PICKER_CLI_PROVIDERS: &[ModelPickerProvider] = &[
+    ModelPickerProvider::Cli(AcpFlavor::Antigravity),
+    ModelPickerProvider::Cli(AcpFlavor::Codex),
+    ModelPickerProvider::Cli(AcpFlavor::Grok),
+    ModelPickerProvider::Cli(AcpFlavor::ClaudeCode),
+    ModelPickerProvider::Cli(AcpFlavor::Muse),
+    ModelPickerProvider::Cli(AcpFlavor::OpenCode),
+    ModelPickerProvider::Cli(AcpFlavor::Pi),
+    ModelPickerProvider::Cli(AcpFlavor::GeminiCli),
+];
+
+pub const MODEL_PICKER_API_PROVIDERS: &[ModelPickerProvider] = &[
+    ModelPickerProvider::Api(ProviderKind::Ollama),
+    ModelPickerProvider::Api(ProviderKind::Anthropic),
+    ModelPickerProvider::Api(ProviderKind::OpenAiCompatible),
+    ModelPickerProvider::Api(ProviderKind::Gemini),
+    ModelPickerProvider::Api(ProviderKind::DeepSeek),
+];
+
 pub struct DesktopAppState {
     pub runtime: Arc<Runtime>,
     pub engine: Arc<NomiBotEngine>,
@@ -88,12 +191,22 @@ pub struct DesktopAppState {
 
     pub auth: AuthFlowState,
     pub last_auth_countdown_sec: Option<u64>,
+    pub permissions: ComputerPermissionsState,
+    pub permissions_reopened_from_app: bool,
+    pub last_permissions_poll_ms: u64,
+    pub agent_setup_completed: bool,
+    pub agent_setup_reopened_from_app: bool,
+    pub default_cli_flavor: Option<AcpFlavor>,
+    pub antigravity_auth_code_saved: bool,
 
     pub active_page: NavPage,
+    pub workspace_hub_tab: WorkspaceHubTab,
     pub rail_open: bool,
     pub rail_tab: RailTab,
     pub crew_filter: CrewFilter,
-    pub composer_mode: ComposerMode,
+    pub studio_filter: StudioFilter,
+    pub studio_projects: Vec<StudioProjectSession>,
+    pub selected_studio_project_id: Option<String>,
     pub active_plugin_tab: PluginTab,
     pub showcase_filter: String,
     pub inspector_open: bool,
@@ -101,6 +214,10 @@ pub struct DesktopAppState {
 
     pub command_palette_open: bool,
     pub command_query: String,
+    pub model_picker_open: bool,
+    pub model_picker_provider: ModelPickerProvider,
+    pub model_picker_apply_all: bool,
+    pub model_picker_cache: HashMap<ModelPickerProvider, ModelFetchState>,
     pub new_crew_dialog_open: bool,
     pub new_crew_runtime: AgentRuntimeKind,
     pub new_crew_acp_flavor: AcpFlavor,
@@ -216,6 +333,37 @@ impl DesktopAppState {
             .flatten()
             .and_then(|raw| serde_json::from_str::<AuthSession>(&raw).ok());
         let auth = AuthFlowState::new(saved_session, saved_locale);
+        let permissions_done = engine
+            .storage
+            .get_meta(PERMISSIONS_COMPLETED_META_KEY)
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("1");
+        let permissions = ComputerPermissionsState::new(permissions_done);
+        let agent_setup_completed = engine
+            .storage
+            .get_meta(AGENT_SETUP_COMPLETED_META_KEY)
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("1");
+        let default_cli_flavor = engine
+            .storage
+            .get_meta(DEFAULT_CLI_FLAVOR_META_KEY)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<AcpFlavor>(&raw).ok());
+        let saved_agy_code = engine
+            .storage
+            .get_meta(ANTIGRAVITY_AUTH_CODE_META_KEY)
+            .ok()
+            .flatten()
+            .filter(|raw| !raw.trim().is_empty());
+        let antigravity_auth_code_saved = saved_agy_code.is_some();
+        if let Some(code) = saved_agy_code {
+            std::env::set_var("ANTIGRAVITY_AUTH_CODE", code);
+        }
 
         let event_rx = engine.subscribe_events_rx();
         let live_rx = engine.subscribe_live_rx();
@@ -227,20 +375,68 @@ impl DesktopAppState {
             gateway_addr,
             auth,
             last_auth_countdown_sec: None,
+            permissions,
+            permissions_reopened_from_app: false,
+            last_permissions_poll_ms: 0,
+            agent_setup_completed,
+            agent_setup_reopened_from_app: false,
+            default_cli_flavor,
+            antigravity_auth_code_saved,
             active_page: NavPage::ShowcaseSession,
+            workspace_hub_tab: WorkspaceHubTab::Account,
             rail_open: true,
             rail_tab: RailTab::Crew,
             crew_filter: CrewFilter::All,
-            composer_mode: ComposerMode::Chat,
+            studio_filter: StudioFilter::All,
+            studio_projects: vec![
+                StudioProjectSession {
+                    id: "studio-video-launch".into(),
+                    title: "Product Launch Reel".into(),
+                    kind: StudioProjectKind::Video,
+                    subtitle: "60s storyboard, voiceover & motion cuts".into(),
+                    updated_label: "Today".into(),
+                    agent_id: "atlas".into(),
+                    thread_id: "studio-video-launch".into(),
+                },
+                StudioProjectSession {
+                    id: "studio-deck-q3".into(),
+                    title: "Q3 Strategy Deck".into(),
+                    kind: StudioProjectKind::Presentation,
+                    subtitle: "12-slide investor & roadmap narrative".into(),
+                    updated_label: "Today".into(),
+                    agent_id: "atlas".into(),
+                    thread_id: "studio-deck-q3".into(),
+                },
+                StudioProjectSession {
+                    id: "studio-code-app".into(),
+                    title: "Workspace Web App".into(),
+                    kind: StudioProjectKind::Code,
+                    subtitle: "Full-stack app & automated test suite".into(),
+                    updated_label: "Now".into(),
+                    agent_id: "atlas".into(),
+                    thread_id: "studio-code-app".into(),
+                },
+            ],
+            selected_studio_project_id: None,
             active_plugin_tab: PluginTab::Tools,
             showcase_filter: "All".into(),
             inspector_open: false,
             dark_mode: true,
             command_palette_open: false,
             command_query: String::new(),
+            model_picker_open: false,
+            model_picker_provider: default_cli_flavor
+                .map(ModelPickerProvider::Cli)
+                .unwrap_or(ModelPickerProvider::Cli(AcpFlavor::Antigravity)),
+            model_picker_apply_all: false,
+            model_picker_cache: HashMap::new(),
             new_crew_dialog_open: false,
-            new_crew_runtime: AgentRuntimeKind::Native,
-            new_crew_acp_flavor: AcpFlavor::ClaudeCode,
+            new_crew_runtime: if default_cli_flavor.is_some() {
+                AgentRuntimeKind::AcpCli
+            } else {
+                AgentRuntimeKind::Native
+            },
+            new_crew_acp_flavor: default_cli_flavor.unwrap_or(AcpFlavor::ClaudeCode),
             new_crew_shape: AgentShapeName::Cookie6,
             new_crew_tone: AgentTone::Tide,
             cli_subscriptions: detect_cli_subscriptions(),
@@ -379,6 +575,395 @@ impl DesktopAppState {
             .set_meta(AUTH_LOCALE_META_KEY, self.auth.locale.as_str());
     }
 
+    pub fn complete_permissions_onboarding(&mut self) {
+        self.permissions.completed = true;
+        self.permissions.active_guide = None;
+        self.permissions_reopened_from_app = false;
+        let _ = self
+            .engine
+            .storage
+            .set_meta(PERMISSIONS_COMPLETED_META_KEY, "1");
+    }
+
+    pub fn reopen_permissions_screen(&mut self) {
+        self.permissions.refresh();
+        self.permissions.completed = false;
+        self.permissions_reopened_from_app = true;
+    }
+
+    pub fn refresh_permissions(&mut self) -> bool {
+        self.permissions.refresh()
+    }
+
+    pub fn skip_agent_setup(&mut self) {
+        self.agent_setup_completed = true;
+        self.agent_setup_reopened_from_app = false;
+        let _ = self
+            .engine
+            .storage
+            .set_meta(AGENT_SETUP_COMPLETED_META_KEY, "1");
+    }
+
+    pub fn complete_agent_setup_with_provider(&mut self, flavor: AcpFlavor) {
+        self.apply_cli_provider_to_crew(flavor);
+        self.agent_setup_completed = true;
+        self.agent_setup_reopened_from_app = false;
+        let _ = self
+            .engine
+            .storage
+            .set_meta(AGENT_SETUP_COMPLETED_META_KEY, "1");
+    }
+
+    pub fn apply_cli_provider_to_crew(&mut self, flavor: AcpFlavor) {
+        self.default_cli_flavor = Some(flavor);
+        self.new_crew_runtime = AgentRuntimeKind::AcpCli;
+        self.new_crew_acp_flavor = flavor;
+        if let Ok(raw) = serde_json::to_string(&flavor) {
+            let _ = self
+                .engine
+                .storage
+                .set_meta(DEFAULT_CLI_FLAVOR_META_KEY, &raw);
+        }
+
+        let default_model = self
+            .engine
+            .storage
+            .get_meta(SESSION_MODEL_SELECTION_META_KEY)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .filter(|v| {
+                v.get("provider_kind").and_then(|x| x.as_str()) == Some("cli")
+                    && v.get("flavor")
+                        .and_then(|x| serde_json::from_value::<AcpFlavor>(x.clone()).ok())
+                        == Some(flavor)
+            })
+            .and_then(|v| v.get("model_id").and_then(|x| x.as_str()).map(str::to_owned))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                subscription_specs()
+                    .iter()
+                    .find(|s| s.flavor == flavor)
+                    .map(|s| s.default_model.to_owned())
+                    .unwrap_or_else(|| "default".to_owned())
+            });
+        let label = subscription_specs()
+            .iter()
+            .find(|s| s.flavor == flavor)
+            .map(|s| s.label)
+            .unwrap_or_else(|| subscription_crew_defaults(flavor).0);
+
+        let agent_ids: Vec<String> = self
+            .overview
+            .as_ref()
+            .map(|o| o.agents.iter().map(|a| a.agent.id.clone()).collect())
+            .unwrap_or_default();
+
+        for agent_id in &agent_ids {
+            let _ = self.dispatch(Command::UpdateAgent {
+                agent_id: agent_id.clone(),
+                patch: AgentPatch {
+                    runtime_kind: Some(AgentRuntimeKind::AcpCli),
+                    acp_flavor: Some(flavor),
+                    model_id: Some(default_model.clone()),
+                    ..Default::default()
+                },
+            });
+        }
+
+        self.active_page = NavPage::Chats;
+        self.reset_chat_pagination();
+        self.refresh_all();
+        self.toast_message = Some(format!(
+            "Connected {label} to your crew ({} members)",
+            agent_ids.len()
+        ));
+    }
+
+    pub fn set_agent_provider(&mut self, agent_id: &str, flavor: Option<AcpFlavor>) {
+        let patch = match flavor {
+            Some(fl) => {
+                let default_model = subscription_specs()
+                    .iter()
+                    .find(|s| s.flavor == fl)
+                    .map(|s| s.default_model.to_owned())
+                    .unwrap_or_else(|| "default".to_owned());
+                AgentPatch {
+                    runtime_kind: Some(AgentRuntimeKind::AcpCli),
+                    acp_flavor: Some(fl),
+                    model_id: Some(default_model),
+                    ..Default::default()
+                }
+            }
+            None => AgentPatch {
+                runtime_kind: Some(AgentRuntimeKind::Native),
+                ..Default::default()
+            },
+        };
+        if self
+            .dispatch(Command::UpdateAgent {
+                agent_id: agent_id.to_owned(),
+                patch,
+            })
+            .is_ok()
+        {
+            let label = flavor
+                .map(|fl| {
+                    subscription_specs()
+                        .iter()
+                        .find(|s| s.flavor == fl)
+                        .map(|s| s.label)
+                        .unwrap_or_else(|| subscription_crew_defaults(fl).0)
+                })
+                .unwrap_or("Native API");
+            self.toast_message = Some(format!("Switched crew member to {label}"));
+        }
+    }
+
+    pub fn reopen_agent_setup_screen(&mut self) {
+        self.cli_subscriptions = detect_cli_subscriptions();
+        self.agent_setup_completed = false;
+        self.agent_setup_reopened_from_app = true;
+    }
+
+    pub fn open_workspace_hub(&mut self, tab: WorkspaceHubTab) {
+        self.workspace_hub_tab = tab;
+        self.active_page = NavPage::WorkspaceHub;
+        self.refresh_all();
+    }
+
+    pub fn filtered_studio_projects(&self) -> Vec<StudioProjectSession> {
+        let q = self.sidebar_search.trim().to_lowercase();
+        self.studio_projects
+            .iter()
+            .filter(|p| {
+                let matches_kind = match self.studio_filter {
+                    StudioFilter::All => true,
+                    StudioFilter::Video => p.kind == StudioProjectKind::Video,
+                    StudioFilter::Presentation => p.kind == StudioProjectKind::Presentation,
+                    StudioFilter::Code => p.kind == StudioProjectKind::Code,
+                };
+                let matches_q = q.is_empty()
+                    || p.title.to_lowercase().contains(&q)
+                    || p.subtitle.to_lowercase().contains(&q)
+                    || p.kind.label().to_lowercase().contains(&q);
+                matches_kind && matches_q
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn create_studio_project(&mut self, kind: StudioProjectKind, title: &str) {
+        let id = format!("studio-{}", uuid::Uuid::new_v4());
+        let clean_title = if title.trim().is_empty() {
+            match kind {
+                StudioProjectKind::Video => "Untitled Video",
+                StudioProjectKind::Presentation => "Untitled Presentation",
+                StudioProjectKind::Code => "Untitled Code Project",
+            }
+            .to_owned()
+        } else {
+            title.trim().to_owned()
+        };
+        let subtitle = match kind {
+            StudioProjectKind::Video => "Storyboard, script & video production".into(),
+            StudioProjectKind::Presentation => "Slides, narrative & visual layout".into(),
+            StudioProjectKind::Code => "Codebase, architecture & tests".into(),
+        };
+        let project = StudioProjectSession {
+            id: id.clone(),
+            title: clean_title.clone(),
+            kind,
+            subtitle,
+            updated_label: "Just now".into(),
+            agent_id: self.selected_agent_id.clone(),
+            thread_id: id.clone(),
+        };
+        self.studio_projects.insert(0, project);
+        self.open_studio_project(&id);
+        self.toast_message = Some(format!("Created {} project: {clean_title}", kind.label()));
+    }
+
+    pub fn open_studio_project(&mut self, project_id: &str) {
+        if let Some(p) = self
+            .studio_projects
+            .iter()
+            .find(|p| p.id == project_id)
+            .cloned()
+        {
+            self.selected_studio_project_id = Some(p.id);
+            self.selected_agent_id = p.agent_id;
+            self.selected_thread_id = Some(p.thread_id);
+            self.active_page = NavPage::Chats;
+            self.reset_chat_pagination();
+            self.refresh_all();
+        }
+    }
+
+    pub fn save_antigravity_auth_code(&mut self, raw_code: &str) -> bool {
+        let trimmed = raw_code.trim();
+        if trimmed.is_empty() {
+            self.status_banner = Some("Paste the Antigravity auth code first.".into());
+            return false;
+        }
+        let _ = self
+            .engine
+            .storage
+            .set_meta(ANTIGRAVITY_AUTH_CODE_META_KEY, trimmed);
+        std::env::set_var("ANTIGRAVITY_AUTH_CODE", trimmed);
+        self.antigravity_auth_code_saved = true;
+        self.cli_subscriptions = detect_cli_subscriptions();
+        self.status_banner = None;
+        self.toast_message = Some("Saved Antigravity auth code — ready for your crew.".into());
+        true
+    }
+
+    pub fn clear_antigravity_auth_code(&mut self) {
+        let _ = self
+            .engine
+            .storage
+            .delete_meta(ANTIGRAVITY_AUTH_CODE_META_KEY);
+        std::env::remove_var("ANTIGRAVITY_AUTH_CODE");
+        self.antigravity_auth_code_saved = false;
+        self.cli_subscriptions = detect_cli_subscriptions();
+        self.toast_message = Some("Cleared saved Antigravity auth code.".into());
+    }
+
+    pub fn active_model_picker_provider(&self) -> ModelPickerProvider {
+        if let Some(a) = self.selected_agent() {
+            if a.agent.runtime_kind == AgentRuntimeKind::AcpCli {
+                if let Some(fl) = a.agent.acp_flavor {
+                    return ModelPickerProvider::Cli(fl);
+                }
+            }
+            return match a.agent.provider_id.as_str() {
+                "anthropic" => ModelPickerProvider::Api(ProviderKind::Anthropic),
+                "openai" => ModelPickerProvider::Api(ProviderKind::OpenAiCompatible),
+                "gemini" => ModelPickerProvider::Api(ProviderKind::Gemini),
+                "deepseek" => ModelPickerProvider::Api(ProviderKind::DeepSeek),
+                _ => ModelPickerProvider::Api(ProviderKind::Ollama),
+            };
+        }
+        self.default_cli_flavor
+            .map(ModelPickerProvider::Cli)
+            .unwrap_or(ModelPickerProvider::Cli(AcpFlavor::Antigravity))
+    }
+
+    pub fn open_model_picker(&mut self) {
+        self.model_picker_provider = self.active_model_picker_provider();
+        self.model_picker_open = true;
+    }
+
+    pub fn api_provider_fetch_params(&self, kind: ProviderKind) -> (String, Option<String>) {
+        let preset = provider_preset_defaults(kind);
+        let saved = self
+            .plugins
+            .as_ref()
+            .and_then(|p| p.providers.iter().find(|cfg| cfg.kind == kind));
+        let base_url = saved
+            .map(|cfg| cfg.base_url.clone())
+            .unwrap_or_else(|| preset.base_url.to_owned());
+        let api_key = saved
+            .and_then(|cfg| {
+                cfg.api_key_inline.clone().or_else(|| {
+                    cfg.api_key_secret
+                        .as_deref()
+                        .and_then(|k| self.engine.secrets.read(k))
+                })
+            })
+            .or_else(|| {
+                preset
+                    .secret_key
+                    .and_then(|k| self.engine.secrets.read(k))
+            });
+        (base_url, api_key)
+    }
+
+    pub fn apply_model_picker_selection(
+        &mut self,
+        provider: ModelPickerProvider,
+        model_id: &str,
+        apply_to_all: bool,
+    ) {
+        let target_ids: Vec<String> = if apply_to_all {
+            self.overview
+                .as_ref()
+                .map(|o| o.agents.iter().map(|a| a.agent.id.clone()).collect())
+                .unwrap_or_default()
+        } else {
+            vec![self.selected_agent_id.clone()]
+        };
+
+        let patch = match provider {
+            ModelPickerProvider::Cli(fl) => {
+                self.default_cli_flavor = Some(fl);
+                self.new_crew_runtime = AgentRuntimeKind::AcpCli;
+                self.new_crew_acp_flavor = fl;
+                if let Ok(raw) = serde_json::to_string(&fl) {
+                    let _ = self
+                        .engine
+                        .storage
+                        .set_meta(DEFAULT_CLI_FLAVOR_META_KEY, &raw);
+                }
+                let _ = self.engine.storage.set_meta(
+                    SESSION_MODEL_SELECTION_META_KEY,
+                    &json!({
+                        "provider_kind": "cli",
+                        "flavor": fl,
+                        "model_id": model_id,
+                    })
+                    .to_string(),
+                );
+                AgentPatch {
+                    runtime_kind: Some(AgentRuntimeKind::AcpCli),
+                    acp_flavor: Some(fl),
+                    model_id: Some(model_id.to_owned()),
+                    ..Default::default()
+                }
+            }
+            ModelPickerProvider::Api(kind) => {
+                let preset = provider_preset_defaults(kind);
+                let _ = self.engine.storage.set_meta(
+                    SESSION_MODEL_SELECTION_META_KEY,
+                    &json!({
+                        "provider_kind": "api",
+                        "provider_id": preset.id,
+                        "model_id": model_id,
+                    })
+                    .to_string(),
+                );
+                AgentPatch {
+                    runtime_kind: Some(AgentRuntimeKind::Native),
+                    provider_id: Some(preset.id.to_owned()),
+                    model_id: Some(model_id.to_owned()),
+                    ..Default::default()
+                }
+            }
+        };
+
+        for id in &target_ids {
+            let _ = self.dispatch(Command::UpdateAgent {
+                agent_id: id.clone(),
+                patch: patch.clone(),
+            });
+        }
+
+        self.model_picker_provider = provider;
+        self.model_picker_open = false;
+        self.refresh_all();
+        let scope = if apply_to_all {
+            format!("all {} crew members", target_ids.len())
+        } else {
+            self.selected_agent()
+                .map(|a| a.agent.name.clone())
+                .unwrap_or_else(|| "crew".into())
+        };
+        self.toast_message = Some(format!(
+            "Set {scope} to {} · {model_id}",
+            provider.label()
+        ));
+    }
+
     pub fn drain_streams(&mut self) -> bool {
         let mut dirty = false;
         let mut auth_tick = false;
@@ -388,6 +973,17 @@ impl DesktopAppState {
             if self.last_auth_countdown_sec != Some(secs) {
                 self.last_auth_countdown_sec = Some(secs);
                 auth_tick = true;
+            }
+        }
+        if self.auth.is_authenticated()
+            && (!self.permissions.completed || self.permissions.active_guide.is_some())
+        {
+            let now = current_time_ms();
+            if now.saturating_sub(self.last_permissions_poll_ms) >= 1000 {
+                self.last_permissions_poll_ms = now;
+                if self.permissions.refresh() {
+                    auth_tick = true;
+                }
             }
         }
 
@@ -548,20 +1144,33 @@ impl DesktopAppState {
         }
     }
 
-    pub fn add_sample_attachment(&mut self) {
-        let idx = self.composer_attachments.len() + 1;
-        let samples = [
-            ("notes-summary.md", "14 KB · Ready", FileChipStatus::Ready),
-            ("receipt-scan.pdf", "420 KB · Ready", FileChipStatus::Ready),
-            ("config.json", "2 KB · Ready", FileChipStatus::Ready),
-        ];
-        let (name, detail, status) = samples[(idx - 1) % samples.len()];
-        self.composer_attachments.push(ComposerAttachment {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: name.to_owned(),
-            detail: detail.to_owned(),
-            status,
-        });
+    pub fn add_file_attachments(&mut self, paths: Vec<std::path::PathBuf>) {
+        let mut added = 0usize;
+        for path in paths {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_owned();
+            let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let detail = format!("{} · Ready", format_byte_size(size_bytes));
+            self.composer_attachments.push(ComposerAttachment {
+                id: uuid::Uuid::new_v4().to_string(),
+                name,
+                detail,
+                path,
+                size_bytes,
+                status: FileChipStatus::Ready,
+            });
+            added += 1;
+        }
+        if added > 0 {
+            self.toast_message = Some(if added == 1 {
+                "Attached 1 file".into()
+            } else {
+                format!("Attached {added} files")
+            });
+        }
     }
 
     pub fn remove_attachment(&mut self, id: &str) {
@@ -644,15 +1253,23 @@ impl DesktopAppState {
                 thread_id: self.selected_thread_id.clone(),
             }
         };
-        let attachments: Vec<AttachmentRef> = self
-            .composer_attachments
-            .drain(..)
+        let drained: Vec<ComposerAttachment> = std::mem::take(&mut self.composer_attachments);
+        let context_refs: Vec<ContextRef> = drained
+            .iter()
+            .map(|a| ContextRef {
+                provider_id: "file".into(),
+                uri: a.path.display().to_string(),
+                label: a.name.clone(),
+            })
+            .collect();
+        let attachments: Vec<AttachmentRef> = drained
+            .into_iter()
             .map(|a| AttachmentRef {
                 id: a.id,
                 name: a.name,
                 mime_type: "application/octet-stream".into(),
-                path: None,
-                size_bytes: 0,
+                path: Some(a.path.display().to_string()),
+                size_bytes: a.size_bytes,
             })
             .collect();
         let _ = self.dispatch(Command::SendMessage {
@@ -660,7 +1277,7 @@ impl DesktopAppState {
             text: trimmed.to_owned(),
             attachments,
             skill_tags: extract_skill_tags(trimmed),
-            context_refs: vec![],
+            context_refs,
         });
     }
 
@@ -741,24 +1358,7 @@ impl DesktopAppState {
     }
 
     pub fn connect_subscription_crew(&mut self, flavor: AcpFlavor) {
-        if let Some(existing) = self.overview.as_ref().and_then(|o| {
-            o.agents
-                .iter()
-                .find(|a| {
-                    a.agent.runtime_kind == AgentRuntimeKind::AcpCli
-                        && a.agent.acp_flavor == Some(flavor)
-                })
-                .map(|a| a.agent.id.clone())
-        }) {
-            self.selected_agent_id = existing;
-            self.selected_thread_id = None;
-            self.active_page = NavPage::Chats;
-            self.reset_chat_pagination();
-            self.refresh_all();
-            return;
-        }
-        let (name, title, shape, tone) = subscription_crew_defaults(flavor);
-        self.create_crew_member(name, title, AgentRuntimeKind::AcpCli, flavor, shape, tone);
+        self.apply_cli_provider_to_crew(flavor);
     }
 
     pub fn launch_cli_login(&mut self, login_cmd: &str) {
@@ -1100,6 +1700,16 @@ pub fn provider_preset_defaults(kind: ProviderKind) -> ProviderPreset {
     }
 }
 
+fn format_byte_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{} KB", bytes.div_ceil(1024))
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 pub fn subscription_crew_defaults(
     flavor: AcpFlavor,
 ) -> (&'static str, &'static str, AgentShapeName, AgentTone) {
@@ -1127,6 +1737,30 @@ pub fn subscription_crew_defaults(
             "OpenCode CLI workspace crew",
             AgentShapeName::Cookie6,
             AgentTone::Tide,
+        ),
+        AcpFlavor::Grok => (
+            "Grok Build",
+            "xAI Grok Build autonomous coding CLI",
+            AgentShapeName::Pill,
+            AgentTone::Slate,
+        ),
+        AcpFlavor::Antigravity => (
+            "Antigravity",
+            "Google Antigravity agentic CLI",
+            AgentShapeName::Burst16,
+            AgentTone::Sky,
+        ),
+        AcpFlavor::Muse => (
+            "Muse",
+            "Muse coding agent CLI",
+            AgentShapeName::Flower5,
+            AgentTone::Bloom,
+        ),
+        AcpFlavor::Pi => (
+            "Pi",
+            "Pi coding agent CLI",
+            AgentShapeName::Pentagon,
+            AgentTone::Citrus,
         ),
         _ => (
             "External CLI",
@@ -1404,5 +2038,159 @@ mod tests {
         assert_eq!(state.active_page, NavPage::Chats);
         let conv = state.conversation.as_ref().expect("conversation snapshot");
         assert!(conv.messages.iter().any(|m| m.text == "Hello Atlas"));
+    }
+
+    #[test]
+    fn permissions_onboarding_persists_across_restart_and_can_reopen() {
+        let dir = std::env::temp_dir()
+            .join(format!("nomibot-perms-persist-{}", uuid::Uuid::new_v4()));
+        {
+            let mut state = DesktopAppState::boot_for_test_at(&dir);
+            assert!(!state.permissions.completed);
+            state.complete_permissions_onboarding();
+            assert!(state.permissions.completed);
+        }
+        {
+            let mut reopened = DesktopAppState::boot_for_test_at(&dir);
+            assert!(reopened.permissions.completed);
+            reopened.reopen_permissions_screen();
+            assert!(!reopened.permissions.completed);
+            assert!(reopened.permissions_reopened_from_app);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agent_setup_onboarding_can_connect_or_skip_and_persists_across_restart() {
+        let dir = std::env::temp_dir()
+            .join(format!("nomibot-agent-setup-{}", uuid::Uuid::new_v4()));
+        {
+            let mut state = DesktopAppState::boot_for_test_at(&dir);
+            assert!(!state.agent_setup_completed);
+            state.skip_agent_setup();
+            assert!(state.agent_setup_completed);
+        }
+        {
+            let mut reopened = DesktopAppState::boot_for_test_at(&dir);
+            assert!(reopened.agent_setup_completed);
+            reopened.reopen_agent_setup_screen();
+            assert!(!reopened.agent_setup_completed);
+            assert!(reopened.agent_setup_reopened_from_app);
+
+            reopened.complete_agent_setup_with_provider(AcpFlavor::Antigravity);
+            assert!(reopened.agent_setup_completed);
+            assert!(!reopened.agent_setup_reopened_from_app);
+            assert_eq!(reopened.default_cli_flavor, Some(AcpFlavor::Antigravity));
+            assert_eq!(reopened.active_page, NavPage::Chats);
+            let agents = &reopened.overview.as_ref().expect("overview").agents;
+            assert!(!agents.is_empty());
+            for a in agents {
+                assert_eq!(a.agent.runtime_kind, AgentRuntimeKind::AcpCli);
+                assert_eq!(a.agent.acp_flavor, Some(AcpFlavor::Antigravity));
+            }
+
+            let first_id = agents[0].agent.id.clone();
+            reopened.set_agent_provider(&first_id, Some(AcpFlavor::ClaudeCode));
+            let updated_first = reopened
+                .overview
+                .as_ref()
+                .unwrap()
+                .agents
+                .iter()
+                .find(|a| a.agent.id == first_id)
+                .unwrap();
+            assert_eq!(updated_first.agent.acp_flavor, Some(AcpFlavor::ClaudeCode));
+        }
+        {
+            let after_restart = DesktopAppState::boot_for_test_at(&dir);
+            assert_eq!(
+                after_restart.default_cli_flavor,
+                Some(AcpFlavor::Antigravity)
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn antigravity_auth_code_saves_persists_and_clears_cleanly() {
+        let dir = std::env::temp_dir()
+            .join(format!("nomibot-agy-code-{}", uuid::Uuid::new_v4()));
+        {
+            let mut state = DesktopAppState::boot_for_test_at(&dir);
+            assert!(!state.save_antigravity_auth_code("   "));
+            assert!(state.save_antigravity_auth_code("agy-code-demo-123456"));
+            assert!(state.antigravity_auth_code_saved);
+            assert!(state
+                .cli_subscriptions
+                .iter()
+                .find(|s| s.spec.flavor == AcpFlavor::Antigravity)
+                .is_some_and(|s| s.authenticated));
+        }
+        {
+            let mut reopened = DesktopAppState::boot_for_test_at(&dir);
+            assert!(reopened.antigravity_auth_code_saved);
+            reopened.clear_antigravity_auth_code();
+            assert!(!reopened.antigravity_auth_code_saved);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn model_picker_updates_selected_or_all_crew_and_tracks_fetch_state() {
+        let mut state = DesktopAppState::boot_for_test();
+        state.open_model_picker();
+        assert!(state.model_picker_open);
+        state.model_picker_cache.insert(
+            ModelPickerProvider::Cli(AcpFlavor::Antigravity),
+            ModelFetchState::Loaded(vec![DiscoveredModel {
+                id: "gemini-4-neon-high".into(),
+                label: "Gemini Neon (High)".into(),
+            }]),
+        );
+
+        state.apply_model_picker_selection(
+            ModelPickerProvider::Cli(AcpFlavor::Antigravity),
+            "gemini-4-neon-high",
+            false,
+        );
+        assert!(!state.model_picker_open);
+        let selected = state.selected_agent().expect("selected agent");
+        assert_eq!(selected.agent.runtime_kind, AgentRuntimeKind::AcpCli);
+        assert_eq!(selected.agent.acp_flavor, Some(AcpFlavor::Antigravity));
+        assert_eq!(selected.agent.model_id, "gemini-4-neon-high");
+
+        state.apply_model_picker_selection(
+            ModelPickerProvider::Cli(AcpFlavor::ClaudeCode),
+            "claude-opus-5-5-high",
+            true,
+        );
+        let agents = &state.overview.as_ref().expect("overview").agents;
+        for a in agents {
+            assert_eq!(a.agent.runtime_kind, AgentRuntimeKind::AcpCli);
+            assert_eq!(a.agent.acp_flavor, Some(AcpFlavor::ClaudeCode));
+            assert_eq!(a.agent.model_id, "claude-opus-5-5-high");
+        }
+    }
+
+    #[test]
+    fn studio_projects_filter_create_and_open_session() {
+        let mut state = DesktopAppState::boot_for_test();
+        assert!(!state.studio_projects.is_empty());
+
+        state.studio_filter = StudioFilter::Video;
+        assert!(state
+            .filtered_studio_projects()
+            .iter()
+            .all(|p| p.kind == StudioProjectKind::Video));
+
+        let before = state.studio_projects.len();
+        state.create_studio_project(StudioProjectKind::Code, "Checkout API");
+        assert_eq!(state.studio_projects.len(), before + 1);
+        assert_eq!(state.active_page, NavPage::Chats);
+        assert!(state.selected_studio_project_id.is_some());
+
+        state.open_workspace_hub(WorkspaceHubTab::Plugins);
+        assert_eq!(state.active_page, NavPage::WorkspaceHub);
+        assert_eq!(state.workspace_hub_tab, WorkspaceHubTab::Plugins);
     }
 }

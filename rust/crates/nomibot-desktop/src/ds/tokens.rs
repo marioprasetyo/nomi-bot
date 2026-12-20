@@ -410,7 +410,10 @@ pub fn runtime_label(kind: AgentRuntimeKind, flavor: Option<AcpFlavor>) -> &'sta
             AcpFlavor::OpenCode => "OpenCode",
             AcpFlavor::Cursor => "Cursor CLI",
             AcpFlavor::Cline => "Cline CLI",
-            AcpFlavor::Grok => "Grok CLI",
+            AcpFlavor::Grok => "Grok Build",
+            AcpFlavor::Antigravity => "Antigravity",
+            AcpFlavor::Muse => "Muse",
+            AcpFlavor::Pi => "Pi",
             AcpFlavor::Generic => "External ACP",
         },
     }

@@ -14,7 +14,10 @@ use crate::ds::primitives::{nv_badge, nv_button, NvBadgeTone, NvButtonSize, NvBu
 use crate::ds::tokens::{
     apply_nomi_theme, runtime_label, CrewId, NomiTokens, R_PILL, R_SM, TEXT_META,
 };
-use crate::state::{ComposerMode, CrewFilter, NavPage, RailTab};
+use crate::state::{
+    CrewFilter, NavPage, RailTab, StudioFilter, StudioProjectKind, WorkspaceHubTab,
+};
+use nomibot_core::{AgentPhase, Command, StopScope};
 use crate::NomiBotApp;
 
 impl NomiBotApp {
@@ -39,6 +42,7 @@ impl NomiBotApp {
                 })
                 .map(|c| format!("# {}", c.name))
                 .unwrap_or_else(|| "Rooms".into()),
+            NavPage::WorkspaceHub => "Workspace & Account".into(),
             NavPage::Scout => "Scout".into(),
             NavPage::Workflows => "Workflows".into(),
             NavPage::Plugins => "Plugins Studio".into(),
@@ -91,8 +95,7 @@ impl NomiBotApp {
                         .items_center()
                         .gap(px(6.0))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.state.active_page = NavPage::Host;
-                            this.state.refresh_all();
+                            this.state.open_workspace_hub(WorkspaceHubTab::Host);
                             cx.notify();
                         }))
                         .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(t.accent))
@@ -212,35 +215,6 @@ impl NomiBotApp {
                     })),
             )
             .child(
-                spine_btn("sp-flows", IconName::GalleryVerticalEnd, self.state.active_page == NavPage::Workflows, None)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.active_page = NavPage::Workflows;
-                        this.state.refresh_all();
-                        cx.notify();
-                    })),
-            )
-            .child(
-                spine_btn(
-                    "sp-scout",
-                    IconName::Bell,
-                    self.state.active_page == NavPage::Scout,
-                    (needs_count > 0).then_some(needs_count),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.active_page = NavPage::Scout;
-                    this.state.refresh_all();
-                    cx.notify();
-                })),
-            )
-            .child(
-                spine_btn("sp-plugins", IconName::Settings2, self.state.active_page == NavPage::Plugins, None)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.active_page = NavPage::Plugins;
-                        this.state.refresh_all();
-                        cx.notify();
-                    })),
-            )
-            .child(
                 spine_btn("sp-ds", IconName::Palette, self.state.active_page == NavPage::DesignSystem, None)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.state.active_page = NavPage::DesignSystem;
@@ -293,32 +267,47 @@ impl NomiBotApp {
                 })),
             )
             .child(
-                spine_btn("sp-host", IconName::SquareTerminal, self.state.active_page == NavPage::Host, None)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.active_page = NavPage::Host;
-                        this.state.refresh_all();
-                        cx.notify();
-                    })),
-            )
-            .child(
                 div()
                     .id("sp-user")
+                    .relative()
                     .mt(px(4.0))
                     .w(px(30.0))
                     .h(px(30.0))
                     .rounded(px(R_PILL))
-                    .bg(t.surface_2)
+                    .bg(if self.state.active_page == NavPage::WorkspaceHub {
+                        t.accent_soft
+                    } else {
+                        t.surface_2
+                    })
                     .border_1()
-                    .border_color(t.border_strong)
+                    .border_color(if self.state.active_page == NavPage::WorkspaceHub {
+                        t.accent
+                    } else {
+                        t.border_strong
+                    })
                     .hover(|s| s.bg(t.surface_hover))
                     .cursor_pointer()
                     .flex()
                     .items_center()
                     .justify_center()
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.toggle_inspector();
+                        this.state.open_workspace_hub(WorkspaceHubTab::Account);
                         cx.notify();
                     }))
+                    .when(needs_count > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(-2.0))
+                                .right(px(-2.0))
+                                .w(px(9.0))
+                                .h(px(9.0))
+                                .rounded(px(R_PILL))
+                                .bg(t.accent)
+                                .border_2()
+                                .border_color(t.rail),
+                        )
+                    })
                     .child(
                         div()
                             .text_size(px(11.0))
@@ -708,18 +697,114 @@ impl NomiBotApp {
                 );
             }
         } else {
-            let studio_links = [
-                (NavPage::Scout, IconName::Bell, "Scout & Routines", "Follow-ups & checks"),
-                (NavPage::Workflows, IconName::GalleryVerticalEnd, "Workflows", "Multi-agent DAGs"),
-                (NavPage::Plugins, IconName::Settings2, "Plugins Studio", "Tools, MCP, skills & memory"),
-                (NavPage::Host, IconName::SquareTerminal, "Remote Host", "Mobile companion pairing"),
-                (NavPage::DesignSystem, IconName::Palette, "Design System", "Nomi v4 component gallery"),
+            let studio_filters = [
+                (StudioFilter::All, "All"),
+                (StudioFilter::Video, "Video"),
+                (StudioFilter::Presentation, "Deck"),
+                (StudioFilter::Code, "Code"),
             ];
-            for (page, icon, title, desc) in studio_links {
-                let active = self.state.active_page == page;
+            let mut filter_row = div().flex().items_center().gap(px(4.0)).pb(px(4.0));
+            for (flt, label) in studio_filters {
+                let active = self.state.studio_filter == flt;
+                filter_row = filter_row.child(
+                    div()
+                        .id(SharedString::from(format!("studio-flt-{label}")))
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(R_SM))
+                        .bg(if active {
+                            t.surface_2
+                        } else {
+                            gpui::rgba(0x00000000).into()
+                        })
+                        .hover(|s| s.bg(t.surface_hover))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.state.studio_filter = flt;
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(if active { t.text } else { t.text_3 })
+                                .child(label),
+                        ),
+                );
+            }
+            list_content = list_content.child(filter_row);
+
+            let new_row = div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .pb(px(6.0))
+                .child(
+                    nv_button(
+                        "studio-new-video",
+                        "Video",
+                        NvButtonVariant::Secondary,
+                        NvButtonSize::Sm,
+                        Some(IconName::Plus),
+                        None,
+                        &t,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state
+                            .create_studio_project(StudioProjectKind::Video, "");
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    nv_button(
+                        "studio-new-deck",
+                        "Deck",
+                        NvButtonVariant::Secondary,
+                        NvButtonSize::Sm,
+                        Some(IconName::Plus),
+                        None,
+                        &t,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state
+                            .create_studio_project(StudioProjectKind::Presentation, "");
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    nv_button(
+                        "studio-new-code",
+                        "Code",
+                        NvButtonVariant::Secondary,
+                        NvButtonSize::Sm,
+                        Some(IconName::Plus),
+                        None,
+                        &t,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.state
+                            .create_studio_project(StudioProjectKind::Code, "");
+                        cx.notify();
+                    })),
+                );
+            list_content = list_content.child(new_row);
+
+            for proj in self.state.filtered_studio_projects() {
+                let pid = proj.id.clone();
+                let active = self.state.active_page == NavPage::Chats
+                    && self.state.selected_studio_project_id.as_deref() == Some(pid.as_str());
+                let (icon, badge_tone) = match proj.kind {
+                    StudioProjectKind::Video => (IconName::GalleryVerticalEnd, NvBadgeTone::Violet),
+                    StudioProjectKind::Presentation => (IconName::LayoutDashboard, NvBadgeTone::Warn),
+                    StudioProjectKind::Code => (IconName::SquareTerminal, NvBadgeTone::Accent),
+                };
                 list_content = list_content.child(
                     div()
-                        .id(SharedString::from(format!("studio-{title}")))
+                        .id(SharedString::from(format!("studio-proj-{pid}")))
                         .px(px(10.0))
                         .py(px(9.0))
                         .rounded(px(10.0))
@@ -740,35 +825,62 @@ impl NomiBotApp {
                         .items_center()
                         .gap(px(10.0))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.state.active_page = page;
-                            this.state.refresh_all();
+                            this.state.open_studio_project(&pid);
                             cx.notify();
                         }))
                         .child(
-                            Icon::new(icon)
-                                .size(px(16.0))
+                            div()
+                                .w(px(30.0))
+                                .h(px(30.0))
+                                .rounded(px(8.0))
+                                .bg(t.surface_2)
+                                .border_1()
+                                .border_color(t.border)
                                 .flex_shrink_0()
-                                .text_color(if active { t.accent_text } else { t.text_3 }),
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    Icon::new(icon)
+                                        .size(px(15.0))
+                                        .text_color(if active { t.accent_text } else { t.text_2 }),
+                                ),
                         )
                         .child(
                             div()
                                 .min_w_0()
+                                .flex_1()
                                 .flex()
                                 .flex_col()
-                                .gap(px(1.0))
+                                .gap(px(2.0))
                                 .child(
                                     div()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(t.text)
-                                        .child(title),
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(t.text)
+                                                .truncate()
+                                                .child(proj.title),
+                                        )
+                                        .child(nv_badge(
+                                            proj.kind.label(),
+                                            badge_tone,
+                                            false,
+                                            &t,
+                                        )),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(11.5))
                                         .text_color(t.text_3)
                                         .truncate()
-                                        .child(desc),
+                                        .child(proj.subtitle),
                                 ),
                         ),
                 );
@@ -815,8 +927,7 @@ impl NomiBotApp {
                     &t,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.active_page = NavPage::Host;
-                    this.state.refresh_all();
+                    this.state.open_workspace_hub(WorkspaceHubTab::Host);
                     cx.notify();
                 })),
             )
@@ -833,42 +944,12 @@ impl NomiBotApp {
             .state
             .selected_agent()
             .map(|a| a.agent.model_id.clone())
-            .unwrap_or_else(|| "llama3.2".into());
-
-        let mode_chip = |id: &'static str, label: &'static str, mode: ComposerMode| {
-            let active = self.state.composer_mode == mode;
-            div()
-                .id(id)
-                .h(px(26.0))
-                .px(px(9.0))
-                .rounded(px(R_SM))
-                .bg(if active {
-                    t.surface_2
-                } else {
-                    gpui::rgba(0x00000000).into()
-                })
-                .border_1()
-                .border_color(if active {
-                    t.border_strong
-                } else {
-                    gpui::rgba(0x00000000).into()
-                })
-                .hover(|s| s.bg(t.surface_hover))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(if active { t.text } else { t.text_3 })
-                        .child(label),
-                )
-        };
+            .unwrap_or_else(|| "Select model".into());
+        let is_busy = matches!(self.state.active_page, NavPage::Chats | NavPage::Channels)
+            && self
+                .state
+                .selected_agent()
+                .is_some_and(|a| a.phase != AgentPhase::Idle);
 
         let left = div()
             .flex()
@@ -886,68 +967,43 @@ impl NomiBotApp {
                     &t,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.add_sample_attachment();
-                    this.state.toast_message = Some("Attached sample file to message".into());
-                    cx.notify();
+                    this.pick_composer_attachments(cx);
                 })),
             )
             .child(
                 div()
-                    .p(px(2.0))
-                    .rounded(px(R_SM))
-                    .bg(t.bg)
-                    .border_1()
-                    .border_color(t.border)
-                    .flex()
-                    .items_center()
-                    .gap(px(2.0))
-                    .child(mode_chip("cm-chat", "Chat", ComposerMode::Chat).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.state.composer_mode = ComposerMode::Chat;
-                            cx.notify();
-                        },
-                    )))
-                    .child(mode_chip("cm-plan", "Plan", ComposerMode::Plan).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.state.composer_mode = ComposerMode::Plan;
-                            cx.notify();
-                        },
-                    )))
-                    .child(mode_chip("cm-acp", "ACP", ComposerMode::Acp).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.state.composer_mode = ComposerMode::Acp;
-                            cx.notify();
-                        },
-                    ))),
-            )
-            .child(
-                div()
                     .id("cmp-model")
-                    .px(px(8.0))
+                    .px(px(9.0))
                     .h(px(26.0))
                     .rounded(px(R_SM))
-                    .hover(|s| s.bg(t.surface_hover))
+                    .bg(t.surface_2)
+                    .border_1()
+                    .border_color(t.border)
+                    .hover(|s| s.bg(t.surface_hover).border_color(t.border_strong))
                     .cursor_pointer()
                     .flex()
                     .items_center()
                     .gap(px(5.0))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.state.active_page = NavPage::Plugins;
-                        this.state.active_plugin_tab = crate::state::PluginTab::Providers;
-                        this.state.refresh_all();
-                        cx.notify();
+                        this.open_model_picker_dialog(cx);
                     }))
                     .child(
                         Icon::new(IconName::Settings)
                             .size(px(12.0))
-                            .text_color(t.text_3),
+                            .text_color(t.accent_text),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(t.text_2)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text)
                             .truncate()
                             .child(model_label),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(px(11.5))
+                            .text_color(t.text_3),
                     ),
             )
             .into_any_element();
@@ -957,32 +1013,26 @@ impl NomiBotApp {
             .items_center()
             .gap(px(6.0))
             .flex_shrink_0()
-            .child(
-                div()
-                    .id("cmp-skill-btn")
-                    .w(px(28.0))
-                    .h(px(28.0))
-                    .rounded(px(R_SM))
-                    .hover(|s| s.bg(t.surface_hover))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.composer.update(cx, |s, cx| {
-                            s.insert("$", window, cx);
-                            s.focus(window, cx);
-                        });
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.text_3)
-                            .child("$"),
-                    ),
-            )
-            .child(
+            .child(if is_busy {
+                nv_button(
+                    "cmp-stop",
+                    "Stop",
+                    NvButtonVariant::Danger,
+                    NvButtonSize::Sm,
+                    Some(IconName::Close),
+                    None,
+                    &t,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let _ = this.state.dispatch(Command::StopAgent {
+                        scope: StopScope::Agent {
+                            agent_id: this.state.selected_agent_id.clone(),
+                        },
+                    });
+                    cx.notify();
+                }))
+                .into_any_element()
+            } else {
                 nv_button(
                     "cmp-send",
                     cta_label,
@@ -994,8 +1044,9 @@ impl NomiBotApp {
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.submit_composer(window, cx);
-                })),
-            )
+                }))
+                .into_any_element()
+            })
             .into_any_element();
 
         (left, right)

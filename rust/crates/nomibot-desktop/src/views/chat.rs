@@ -1,16 +1,19 @@
 use gpui::{
-    div, list, prelude::*, px, relative, AnyElement, ClipboardItem, Context, FontWeight,
+    bounce, div, ease_in_out, linear_color_stop, linear_gradient, list, point, prelude::*, px,
+    relative, Animation, AnimationExt, AnyElement, BoxShadow, ClipboardItem, Context, FontWeight,
     IntoElement, SharedString, Window,
 };
 use gpui_component::input::Input;
 use gpui_component::scroll::ScrollableElement;
+use gpui_component::spinner::Spinner;
 use gpui_component::text::TextView;
-use gpui_component::IconName;
+use gpui_component::{IconName, Sizable};
 use nomibot_core::{
     AgentPhase, ApprovalDecision, ApprovalStatus, Command, ContentBlock, MessageRole, MessageView,
     QueueAction, StopScope, SubagentStatus, TodoStatus,
 };
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::ds::blocks::{
     nv_agent_shape, nv_approval_card, nv_artifact_preview_card, nv_clarify_card,
@@ -25,7 +28,7 @@ use crate::ds::primitives::{
 use crate::ds::shells::nv_top_bar;
 use crate::ds::tokens::{
     approval_status_label, phase_label, runtime_label, subagent_status_label, CrewId, NomiTokens,
-    TEXT_BODY, TEXT_META,
+    R_MD, TEXT_BODY, TEXT_META,
 };
 use crate::state::NavPage;
 use crate::NomiBotApp;
@@ -252,8 +255,9 @@ impl NomiBotApp {
             .map(|c| c.queue.clone())
             .unwrap_or_default();
 
-        let has_stream =
-            !self.state.streaming_draft.is_empty() || !self.state.streaming_thinking.is_empty();
+        let has_stream = is_busy
+            || !self.state.streaming_draft.is_empty()
+            || !self.state.streaming_thinking.is_empty();
         let has_more = self.state.chat_has_more;
 
         let body_area: AnyElement = if msg_count == 0 && !has_stream {
@@ -414,6 +418,45 @@ impl NomiBotApp {
             &t,
         );
 
+        let composer_wrap = if is_busy {
+            let glow_color = t.accent_soft;
+            let aura_bg = div()
+                .absolute()
+                .inset(px(-3.0))
+                .rounded(px(18.0))
+                .bg(linear_gradient(
+                    115.0,
+                    linear_color_stop(t.aura_1, 0.0),
+                    linear_color_stop(t.accent_soft, 1.0),
+                ))
+                .shadow(vec![BoxShadow {
+                    color: glow_color,
+                    offset: point(px(0.0), px(0.0)),
+                    blur_radius: px(26.0),
+                    spread_radius: px(3.0),
+                }])
+                .with_animation(
+                    "chat-composer-aura",
+                    Animation::new(Duration::from_millis(1800))
+                        .repeat()
+                        .with_easing(bounce(ease_in_out)),
+                    |el, delta| el.opacity(0.28 + delta * 0.72),
+                );
+            div()
+                .relative()
+                .w_full()
+                .max_w(px(760.0))
+                .child(aura_bg)
+                .child(div().relative().w_full().child(composer))
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .max_w(px(760.0))
+                .child(composer)
+                .into_any_element()
+        };
+
         div()
             .flex_1()
             .min_w_0()
@@ -423,6 +466,26 @@ impl NomiBotApp {
             .flex()
             .flex_col()
             .child(nv_top_bar(header_leading, header_trailing, true, &t))
+            .when(is_busy, |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .h(px(3.0))
+                        .flex_shrink_0()
+                        .bg(linear_gradient(
+                            90.0,
+                            linear_color_stop(t.aura_1, 0.0),
+                            linear_color_stop(t.accent, 1.0),
+                        ))
+                        .with_animation(
+                            "chat-working-aura-bar",
+                            Animation::new(Duration::from_millis(1500))
+                                .repeat()
+                                .with_easing(bounce(ease_in_out)),
+                            |el, delta| el.opacity(0.28 + delta * 0.72),
+                        ),
+                )
+            })
             .child(body_area)
             .child(
                 div()
@@ -433,7 +496,7 @@ impl NomiBotApp {
                     .px(px(20.0))
                     .pt(px(8.0))
                     .pb(px(14.0))
-                    .child(div().w_full().max_w(px(760.0)).child(composer)),
+                    .child(composer_wrap),
             )
     }
 
@@ -444,9 +507,17 @@ impl NomiBotApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = NomiTokens::for_mode(self.state.dark_mode);
+        let is_channel = self.state.active_page == NavPage::Channels;
+        let agent_phase = self
+            .state
+            .selected_agent()
+            .map(|a| a.phase)
+            .unwrap_or(AgentPhase::Idle);
+        let is_busy = !is_channel && agent_phase != AgentPhase::Idle;
         let has_more = self.state.chat_has_more;
-        let has_stream =
-            !self.state.streaming_draft.is_empty() || !self.state.streaming_thinking.is_empty();
+        let has_stream = is_busy
+            || !self.state.streaming_draft.is_empty()
+            || !self.state.streaming_thinking.is_empty();
         let offset = usize::from(has_more);
         let msg_count = self
             .state
@@ -495,10 +566,46 @@ impl NomiBotApp {
             if !self.state.streaming_thinking.is_empty() {
                 bodies.push(
                     div()
-                        .text_size(px(TEXT_META))
-                        .line_height(relative(1.45))
-                        .text_color(t.text_3)
-                        .child(self.state.streaming_thinking.clone())
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(R_MD))
+                        .bg(t.surface_2)
+                        .border_1()
+                        .border_color(t.border)
+                        .flex()
+                        .items_start()
+                        .gap(px(8.0))
+                        .child(Spinner::new().small().color(t.accent_text))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(TEXT_META))
+                                .line_height(relative(1.45))
+                                .text_color(t.text_2)
+                                .child(self.state.streaming_thinking.clone()),
+                        )
+                        .into_any_element(),
+                );
+            } else if is_busy && self.state.streaming_draft.is_empty() {
+                bodies.push(
+                    div()
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(R_MD))
+                        .bg(t.surface_2)
+                        .border_1()
+                        .border_color(t.border)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(Spinner::new().small().color(t.accent_text))
+                        .child(
+                            div()
+                                .text_size(px(TEXT_META))
+                                .text_color(t.text_2)
+                                .child(format!("{}…", phase_label(agent_phase))),
+                        )
                         .into_any_element(),
                 );
             }

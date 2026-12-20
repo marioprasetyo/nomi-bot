@@ -58,6 +58,8 @@ pub enum CliProtocol {
     CodexJsonl,
     GeminiStreamJson,
     OpenCodeJson,
+    AntigravityStreamJson,
+    PiJson,
     AcpJsonRpc,
 }
 
@@ -104,31 +106,49 @@ pub struct CliSubscriptionStatus {
 
 const SUBSCRIPTION_SPECS: &[CliSubscriptionSpec] = &[
     CliSubscriptionSpec {
-        flavor: AcpFlavor::ClaudeCode,
-        label: "Claude (Pro / Max)",
-        plan_hint: "Official Claude Code CLI using your Claude subscription",
-        binary: "claude",
-        install_hint: "npm install -g @anthropic-ai/claude-code",
-        login_cmd: "claude",
-        default_model: "sonnet",
-    },
-    CliSubscriptionSpec {
         flavor: AcpFlavor::Codex,
-        label: "ChatGPT / Codex (Plus / Pro)",
-        plan_hint: "Official OpenAI Codex CLI using your ChatGPT account",
+        label: "Codex",
+        plan_hint: "OpenAI Codex CLI using your ChatGPT Plus / Pro account",
         binary: "codex",
         install_hint: "npm install -g @openai/codex",
         login_cmd: "codex login",
         default_model: "gpt-5",
     },
     CliSubscriptionSpec {
-        flavor: AcpFlavor::GeminiCli,
-        label: "Gemini (Google Account)",
-        plan_hint: "Official Gemini CLI signed in with your Google account",
-        binary: "gemini",
-        install_hint: "npm install -g @google/gemini-cli",
-        login_cmd: "gemini",
-        default_model: "gemini-2.5-pro",
+        flavor: AcpFlavor::Grok,
+        label: "Grok Build",
+        plan_hint: "xAI Grok Build CLI for fast autonomous coding",
+        binary: "grok",
+        install_hint: "npm install -g @xai/grok-cli",
+        login_cmd: "grok login",
+        default_model: "grok-code-fast-1",
+    },
+    CliSubscriptionSpec {
+        flavor: AcpFlavor::Antigravity,
+        label: "Antigravity",
+        plan_hint: "Google Antigravity CLI & agentic coding runtime",
+        binary: "agy",
+        install_hint: "brew install --cask antigravity",
+        login_cmd: "agy",
+        default_model: "default",
+    },
+    CliSubscriptionSpec {
+        flavor: AcpFlavor::ClaudeCode,
+        label: "Claude",
+        plan_hint: "Official Claude Code CLI using your Claude Pro / Max subscription",
+        binary: "claude",
+        install_hint: "npm install -g @anthropic-ai/claude-code",
+        login_cmd: "claude",
+        default_model: "sonnet",
+    },
+    CliSubscriptionSpec {
+        flavor: AcpFlavor::Muse,
+        label: "Muse",
+        plan_hint: "Muse coding agent CLI with ACP streaming",
+        binary: "muse",
+        install_hint: "npm install -g @muse/cli",
+        login_cmd: "muse login",
+        default_model: "default",
     },
     CliSubscriptionSpec {
         flavor: AcpFlavor::OpenCode,
@@ -138,6 +158,24 @@ const SUBSCRIPTION_SPECS: &[CliSubscriptionSpec] = &[
         install_hint: "npm install -g opencode-ai",
         login_cmd: "opencode auth login",
         default_model: "default",
+    },
+    CliSubscriptionSpec {
+        flavor: AcpFlavor::Pi,
+        label: "Pi",
+        plan_hint: "Pi coding agent CLI with JSONL streaming mode",
+        binary: "pi",
+        install_hint: "npm install -g @mariozechner/pi-coding-agent",
+        login_cmd: "pi login",
+        default_model: "default",
+    },
+    CliSubscriptionSpec {
+        flavor: AcpFlavor::GeminiCli,
+        label: "Gemini CLI",
+        plan_hint: "Official Gemini CLI signed in with your Google account",
+        binary: "gemini",
+        install_hint: "npm install -g @google/gemini-cli",
+        login_cmd: "gemini",
+        default_model: "gemini-2.5-pro",
     },
 ];
 
@@ -245,6 +283,35 @@ fn detect_authenticated(flavor: AcpFlavor) -> bool {
         AcpFlavor::OpenCode => home
             .as_ref()
             .is_some_and(|h| h.join(".local/share/opencode/auth.json").is_file()),
+        AcpFlavor::Grok => {
+            has_non_empty_env("XAI_API_KEY")
+                || home.as_ref().is_some_and(|h| {
+                    h.join(".grok/auth.json").is_file()
+                        || h.join(".config/grok/auth.json").is_file()
+                })
+        }
+        AcpFlavor::Antigravity => {
+            has_non_empty_env("ANTIGRAVITY_API_KEY")
+                || has_non_empty_env("ANTIGRAVITY_AUTH_CODE")
+                || home.as_ref().is_some_and(|h| {
+                    h.join(".gemini/antigravity").is_dir()
+                        || h.join(".config/antigravity/auth.json").is_file()
+                })
+        }
+        AcpFlavor::Muse => {
+            has_non_empty_env("MUSE_API_KEY")
+                || home.as_ref().is_some_and(|h| {
+                    h.join(".muse/auth.json").is_file()
+                        || h.join(".config/muse/auth.json").is_file()
+                })
+        }
+        AcpFlavor::Pi => {
+            has_non_empty_env("PI_API_KEY")
+                || home.as_ref().is_some_and(|h| {
+                    h.join(".pi/agent/auth.json").is_file()
+                        || h.join(".config/pi/auth.json").is_file()
+                })
+        }
         _ => false,
     }
 }
@@ -376,6 +443,38 @@ pub fn build_cli_invocation(
             ],
             stdin_payload: None,
         },
+        AcpFlavor::Antigravity => {
+            let mut args = vec![
+                "--output-format".to_owned(),
+                "stream-json".to_owned(),
+            ];
+            if !model.trim().is_empty() && model != "default" {
+                args.push("--model".to_owned());
+                args.push(model.to_owned());
+            }
+            args.push(format!("-p={prompt}"));
+            CliInvocation {
+                protocol: CliProtocol::AntigravityStreamJson,
+                bin: "agy".to_owned(),
+                args,
+                stdin_payload: None,
+            }
+        }
+        AcpFlavor::Pi => {
+            let mut args = vec!["--mode".to_owned(), "json".to_owned()];
+            if !model.trim().is_empty() && model != "default" {
+                args.push("--model".to_owned());
+                args.push(model.to_owned());
+            }
+            args.push("-p".to_owned());
+            args.push(prompt.to_owned());
+            CliInvocation {
+                protocol: CliProtocol::PiJson,
+                bin: "pi".to_owned(),
+                args,
+                stdin_payload: None,
+            }
+        }
         other => {
             let (bin, args) = AcpCliRuntime::default_command_for(other);
             let req = json!({
@@ -554,6 +653,204 @@ pub fn parse_cli_stream_line(protocol: CliProtocol, raw: &str) -> Option<CliStre
                 _ => None,
             }
         }
+        CliProtocol::AntigravityStreamJson => {
+            if let Some(ev_name) = msg.get("event").and_then(Value::as_str) {
+                return match ev_name {
+                    "init" => {
+                        let model = msg
+                            .get("init")
+                            .and_then(|i| i.get("model"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("Antigravity");
+                        Some(CliStreamEvent::ThinkingDelta(format!(
+                            "Starting Antigravity ({model})…\n"
+                        )))
+                    }
+                    "step_update" => {
+                        let step = msg.get("step_update")?;
+                        if let Some(td) = step
+                            .get("text_delta")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            return Some(CliStreamEvent::TextDelta(td.to_owned()));
+                        }
+                        if let Some(th) = step
+                            .get("thinking_delta")
+                            .or_else(|| step.get("thought_delta"))
+                            .or_else(|| step.get("reasoning_delta"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            return Some(CliStreamEvent::ThinkingDelta(th.to_owned()));
+                        }
+                        let state = step.get("state").and_then(Value::as_str).unwrap_or("");
+                        let step_type = step.get("step_type").and_then(Value::as_str).unwrap_or("");
+                        if state == "ACTIVE"
+                            && !step_type.is_empty()
+                            && step_type != "user_input"
+                            && step_type != "agent_response"
+                        {
+                            return Some(CliStreamEvent::ThinkingDelta(format!(
+                                "Step: {}…\n",
+                                step_type.replace('_', " ")
+                            )));
+                        }
+                        None
+                    }
+                    "result" => {
+                        let res = msg.get("result")?;
+                        let status = res.get("status").and_then(Value::as_str).unwrap_or("");
+                        if status.eq_ignore_ascii_case("error")
+                            || status.eq_ignore_ascii_case("failed")
+                        {
+                            let err = res
+                                .get("error")
+                                .or_else(|| res.get("message"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("Antigravity CLI returned an error.");
+                            Some(CliStreamEvent::Error(err.to_owned()))
+                        } else if let Some(resp) = res
+                            .get("response")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            Some(CliStreamEvent::FallbackText(resp.to_owned()))
+                        } else {
+                            Some(CliStreamEvent::Done)
+                        }
+                    }
+                    "error" => {
+                        let err = msg
+                            .get("error")
+                            .and_then(|e| e.get("message").or(Some(e)))
+                            .or_else(|| msg.get("message"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("Antigravity CLI error.");
+                        Some(CliStreamEvent::Error(err.to_owned()))
+                    }
+                    _ => None,
+                };
+            }
+
+            let kind = msg.get("type").and_then(Value::as_str)?;
+            match kind {
+                "stream_event" => {
+                    let event = msg.get("event")?;
+                    if event.get("type").and_then(Value::as_str) == Some("content_block_delta") {
+                        let delta = event.get("delta")?;
+                        match delta.get("type").and_then(Value::as_str) {
+                            Some("text_delta") => delta
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .map(|s| CliStreamEvent::TextDelta(s.to_owned())),
+                            Some("thinking_delta") => delta
+                                .get("thinking")
+                                .and_then(Value::as_str)
+                                .map(|s| CliStreamEvent::ThinkingDelta(s.to_owned())),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                }
+                "message" => {
+                    let role = msg.get("role").and_then(Value::as_str).unwrap_or("assistant");
+                    if role != "assistant" && role != "model" {
+                        return None;
+                    }
+                    let content = msg.get("content").and_then(Value::as_str)?;
+                    if msg.get("delta").and_then(Value::as_bool).unwrap_or(false) {
+                        Some(CliStreamEvent::TextDelta(content.to_owned()))
+                    } else {
+                        Some(CliStreamEvent::FallbackText(content.to_owned()))
+                    }
+                }
+                "assistant" => {
+                    let blocks = msg.get("message")?.get("content")?.as_array()?;
+                    let mut text = String::new();
+                    for b in blocks {
+                        if b.get("type").and_then(Value::as_str) == Some("text") {
+                            if let Some(t) = b.get("text").and_then(Value::as_str) {
+                                text.push_str(t);
+                            }
+                        }
+                    }
+                    if text.is_empty() {
+                        None
+                    } else {
+                        Some(CliStreamEvent::FallbackText(text))
+                    }
+                }
+                "text" => msg
+                    .get("text")
+                    .or_else(|| msg.get("delta"))
+                    .or_else(|| msg.get("content"))
+                    .and_then(Value::as_str)
+                    .map(|s| CliStreamEvent::TextDelta(s.to_owned())),
+                "thinking" => msg
+                    .get("thinking")
+                    .or_else(|| msg.get("text"))
+                    .and_then(Value::as_str)
+                    .map(|s| CliStreamEvent::ThinkingDelta(s.to_owned())),
+                "result" => {
+                    let is_err = msg.get("is_error").and_then(Value::as_bool).unwrap_or(false)
+                        || msg.get("status").and_then(Value::as_str) == Some("error");
+                    if is_err {
+                        let err_msg = msg
+                            .get("error")
+                            .or_else(|| msg.get("result"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("Antigravity CLI returned an error.");
+                        Some(CliStreamEvent::Error(err_msg.to_owned()))
+                    } else {
+                        Some(CliStreamEvent::Done)
+                    }
+                }
+                "error" => {
+                    let err_msg = msg
+                        .get("message")
+                        .or_else(|| msg.get("error"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Antigravity CLI error.");
+                    Some(CliStreamEvent::Error(err_msg.to_owned()))
+                }
+                _ => None,
+            }
+        }
+        CliProtocol::PiJson => {
+            let kind = msg.get("type").and_then(Value::as_str)?;
+            match kind {
+                "message_update" => {
+                    let ev = msg.get("assistantMessageEvent")?;
+                    match ev.get("type").and_then(Value::as_str) {
+                        Some("text_delta") => ev
+                            .get("delta")
+                            .and_then(Value::as_str)
+                            .map(|s| CliStreamEvent::TextDelta(s.to_owned())),
+                        Some("thinking_delta") => ev
+                            .get("delta")
+                            .and_then(Value::as_str)
+                            .map(|s| CliStreamEvent::ThinkingDelta(s.to_owned())),
+                        _ => None,
+                    }
+                }
+                "text" => msg
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(|s| CliStreamEvent::TextDelta(s.to_owned())),
+                "agent_end" | "turn_end" => Some(CliStreamEvent::Done),
+                "error" => {
+                    let err = msg
+                        .get("message")
+                        .or_else(|| msg.get("error"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Pi CLI error.");
+                    Some(CliStreamEvent::Error(err.to_owned()))
+                }
+                _ => None,
+            }
+        }
         CliProtocol::AcpJsonRpc => {
             if let Some(method) = msg.get("method").and_then(Value::as_str) {
                 let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -639,19 +936,51 @@ impl AcpCliRuntime {
             AcpFlavor::Cursor => ("cursor-agent", &["acp"]),
             AcpFlavor::Cline => ("cline", &["--acp"]),
             AcpFlavor::Grok => ("grok", &["--acp"]),
+            AcpFlavor::Antigravity => ("agy", &["--output-format", "stream-json"]),
+            AcpFlavor::Muse => ("muse", &["--acp"]),
+            AcpFlavor::Pi => ("pi", &["--mode", "json"]),
             AcpFlavor::Generic => ("sh", &[]),
         }
     }
+}
+
+fn format_crew_cli_prompt(
+    agent: &AgentProfile,
+    user_text: &str,
+    context_refs: &[ContextRef],
+) -> String {
+    let soul = agent.system_soul.trim();
+    if soul.is_empty() && context_refs.is_empty() {
+        return user_text.to_owned();
+    }
+    let mut prompt = String::new();
+    if !soul.is_empty() {
+        prompt.push_str(&format!(
+            "[Crew Persona: {} — {}]\n{}\n\n",
+            agent.name, agent.title, soul
+        ));
+    }
+    if !context_refs.is_empty() {
+        prompt.push_str("[Attached Context]\n");
+        for ctx in context_refs {
+            prompt.push_str(&format!("- {}: {}\n", ctx.label, ctx.uri));
+        }
+        prompt.push('\n');
+    }
+    prompt.push_str(user_text);
+    prompt
 }
 
 #[async_trait]
 impl AgentRuntime for AcpCliRuntime {
     async fn run_turn(&self, input: TurnInput) -> Result<TurnOutcome, CoreError> {
         let flavor = input.agent.acp_flavor.unwrap_or(AcpFlavor::Generic);
+        let crew_prompt =
+            format_crew_cli_prompt(&input.agent, &input.user_text, &input.context_refs);
         let invocation = build_cli_invocation(
             flavor,
             input.agent.acp_command.as_deref(),
-            &input.user_text,
+            &crew_prompt,
             &input.agent.workspace_dir,
             &input.agent.model_id,
         );
@@ -711,7 +1040,9 @@ impl AgentRuntime for AcpCliRuntime {
         let stderr = child.stderr.take();
         let mut reader = BufReader::new(stdout).lines();
 
+        let started = std::time::Instant::now();
         let mut collected_text = String::new();
+        let mut collected_thinking = String::new();
         let mut fallback_text = String::new();
         let mut blocks = Vec::new();
         let mut stream_err: Option<String> = None;
@@ -741,6 +1072,7 @@ impl AgentRuntime for AcpCliRuntime {
                         });
                     }
                     CliStreamEvent::ThinkingDelta(delta) => {
+                        collected_thinking.push_str(&delta);
                         let _ = self.live_tx.send(LiveNotification::ThinkingDelta {
                             agent_id: input.agent.id.clone(),
                             conversation_id: input.conversation_id.clone(),
@@ -807,6 +1139,19 @@ impl AgentRuntime for AcpCliRuntime {
         } else {
             fallback_text.trim().to_owned()
         };
+
+        if !collected_thinking.trim().is_empty() {
+            let secs = started.elapsed().as_secs_f32();
+            blocks.insert(
+                0,
+                ContentBlock::Reasoning {
+                    text: format!(
+                        "Thought for {secs:.1}s\n{}",
+                        collected_thinking.trim()
+                    ),
+                },
+            );
+        }
 
         if final_text.is_empty() && !stderr_text.trim().is_empty() {
             return Err(CoreError::runtime(

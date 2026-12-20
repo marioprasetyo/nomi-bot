@@ -277,12 +277,143 @@ fn subscription_specs_include_claude_codex_gemini_and_opencode() {
     assert!(flavors.contains(&AcpFlavor::Codex));
     assert!(flavors.contains(&AcpFlavor::GeminiCli));
     assert!(flavors.contains(&AcpFlavor::OpenCode));
+    assert!(flavors.contains(&AcpFlavor::Grok));
+    assert!(flavors.contains(&AcpFlavor::Antigravity));
+    assert!(flavors.contains(&AcpFlavor::Muse));
+    assert!(flavors.contains(&AcpFlavor::Pi));
     for s in specs {
         assert!(!s.binary.is_empty());
         assert!(!s.install_hint.is_empty());
         assert!(!s.login_cmd.is_empty());
         assert!(!s.label.is_empty());
     }
+}
+
+#[test]
+fn build_cli_invocation_covers_grok_antigravity_muse_and_pi() {
+    use nomibot_agent::{build_cli_invocation, parse_cli_stream_line, CliProtocol, CliStreamEvent};
+
+    let grok = build_cli_invocation(AcpFlavor::Grok, None, "build api", "/tmp", "grok-code-fast-1");
+    assert_eq!(grok.protocol, CliProtocol::AcpJsonRpc);
+    assert_eq!(grok.bin, "grok");
+    assert!(grok.stdin_payload.is_some());
+
+    let agy = build_cli_invocation(
+        AcpFlavor::Antigravity,
+        None,
+        "refactor crate",
+        "/tmp",
+        "gemini-4-neon-high",
+    );
+    assert_eq!(agy.protocol, CliProtocol::AntigravityStreamJson);
+    assert_eq!(agy.bin, "agy");
+    assert!(agy.stdin_payload.is_none());
+    assert_eq!(
+        agy.args,
+        vec![
+            "--output-format".to_owned(),
+            "stream-json".to_owned(),
+            "--model".to_owned(),
+            "gemini-4-neon-high".to_owned(),
+            "-p=refactor crate".to_owned(),
+        ]
+    );
+
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::AntigravityStreamJson,
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hi there"}}"#,
+        ),
+        Some(CliStreamEvent::TextDelta("Hi there".into()))
+    );
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::AntigravityStreamJson,
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"Hi there, friend!\n"}}"#,
+        ),
+        Some(CliStreamEvent::FallbackText("Hi there, friend!\n".into()))
+    );
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::AntigravityStreamJson,
+            r#"{"type":"message","role":"assistant","content":"Hello from agy","delta":true}"#,
+        ),
+        Some(CliStreamEvent::TextDelta("Hello from agy".into()))
+    );
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::AntigravityStreamJson,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Chunk"}}}"#,
+        ),
+        Some(CliStreamEvent::TextDelta("Chunk".into()))
+    );
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::AntigravityStreamJson,
+            r#"{"type":"result","result":"Done"}"#,
+        ),
+        Some(CliStreamEvent::Done)
+    );
+
+    let muse = build_cli_invocation(AcpFlavor::Muse, None, "write tests", "/tmp", "default");
+    assert_eq!(muse.protocol, CliProtocol::AcpJsonRpc);
+    assert_eq!(muse.bin, "muse");
+    assert!(muse.stdin_payload.is_some());
+
+    let pi = build_cli_invocation(AcpFlavor::Pi, None, "fix bug", "/tmp", "default");
+    assert_eq!(pi.protocol, CliProtocol::PiJson);
+    assert_eq!(pi.bin, "pi");
+    assert!(pi.stdin_payload.is_none());
+    assert!(pi.args.contains(&"--mode".to_owned()));
+    assert!(pi.args.contains(&"json".to_owned()));
+
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::PiJson,
+            r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Pi says hi"}}"#,
+        ),
+        Some(CliStreamEvent::TextDelta("Pi says hi".into()))
+    );
+}
+
+#[test]
+fn real_model_parsers_handle_agy_openai_anthropic_gemini_and_ollama() {
+    use nomibot_agent::{
+        parse_anthropic_models_json, parse_cli_models_output, parse_gemini_models_json,
+        parse_ollama_tags_json, parse_openai_models_json,
+    };
+
+    let agy_raw = "\r⠋ Fetching available models...\r⠙ Fetching available models...\rgemini-4-neon-high            Gemini Neon (High)\nclaude-opus-5-5-high          Claude Opus 5.5 (High)\n";
+    let agy_models = parse_cli_models_output(agy_raw);
+    assert_eq!(agy_models.len(), 2);
+    assert_eq!(agy_models[0].id, "gemini-4-neon-high");
+    assert_eq!(agy_models[0].label, "Gemini Neon (High)");
+    assert_eq!(agy_models[1].id, "claude-opus-5-5-high");
+
+    let openai = parse_openai_models_json(r#"{"data":[{"id":"gpt-5"},{"id":"o3"}]}"#).unwrap();
+    assert_eq!(openai.len(), 2);
+    assert_eq!(openai[0].id, "gpt-5");
+
+    let anthropic = parse_anthropic_models_json(
+        r#"{"data":[{"id":"claude-sonnet-4-20250514","display_name":"Claude Sonnet 4"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(anthropic[0].id, "claude-sonnet-4-20250514");
+    assert_eq!(anthropic[0].label, "Claude Sonnet 4");
+
+    let gemini = parse_gemini_models_json(
+        r#"{"models":[{"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(gemini[0].id, "gemini-2.5-pro");
+    assert_eq!(gemini[0].label, "Gemini 2.5 Pro");
+
+    let ollama = parse_ollama_tags_json(
+        r#"{"models":[{"name":"llama3.2:latest"},{"name":"qwen2.5-coder:14b"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(ollama.len(), 2);
+    assert_eq!(ollama[0].id, "llama3.2:latest");
 }
 
 #[test]

@@ -1,5 +1,6 @@
 mod auth;
 mod ds;
+mod permissions;
 mod state;
 mod views;
 
@@ -7,12 +8,13 @@ use ds::assets::NomiAssets;
 use ds::shells::nv_app_shell;
 use ds::tokens::{apply_nomi_theme, NomiTokens};
 use gpui::{
-    div, prelude::*, px, size, App, Application, Bounds, Context, Entity, FocusHandle,
-    IntoElement, ListAlignment, ListState, Render, ScrollHandle, Subscription, Window,
+    div, prelude::*, px, size, AnyWindowHandle, App, Application, Bounds, Context, Entity,
+    FocusHandle, IntoElement, ListAlignment, ListState, Render, ScrollHandle, Subscription, Window,
     WindowBounds, WindowOptions,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{Root, TitleBar};
+use permissions::{open_system_settings, ComputerPermissionKind};
 use state::{DesktopAppState, NavPage};
 use std::time::Duration;
 
@@ -29,6 +31,7 @@ pub struct NomiBotApp {
     pub memory_input: Entity<InputState>,
     pub provider_model_input: Entity<InputState>,
     pub provider_key_input: Entity<InputState>,
+    pub antigravity_code_input: Entity<InputState>,
     pub showcase_list: ListState,
     pub chat_list: ListState,
     pub last_chat_key: String,
@@ -36,6 +39,8 @@ pub struct NomiBotApp {
     pub plugins_scroll: ScrollHandle,
     pub console_scroll: ScrollHandle,
     pub inspector_scroll: ScrollHandle,
+    pub agent_setup_scroll: ScrollHandle,
+    pub permission_overlay: Option<AnyWindowHandle>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -76,6 +81,11 @@ impl NomiBotApp {
         let provider_key_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Paste API key (stored in memory secret store)")
+                .masked(true)
+        });
+        let antigravity_code_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Paste auth code after Antigravity sign-in…")
                 .masked(true)
         });
 
@@ -135,6 +145,16 @@ impl NomiBotApp {
             },
         );
 
+        let sub_agy_code = cx.subscribe_in(
+            &antigravity_code_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { secondary: false } = ev {
+                    this.submit_antigravity_auth_code(window, cx);
+                }
+            },
+        );
+
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -165,6 +185,7 @@ impl NomiBotApp {
             memory_input,
             provider_model_input,
             provider_key_input,
+            antigravity_code_input,
             showcase_list: ListState::new(0, ListAlignment::Top, px(220.0)),
             chat_list: ListState::new(0, ListAlignment::Bottom, px(220.0)),
             last_chat_key: String::new(),
@@ -172,6 +193,8 @@ impl NomiBotApp {
             plugins_scroll: ScrollHandle::new(),
             console_scroll: ScrollHandle::new(),
             inspector_scroll: ScrollHandle::new(),
+            agent_setup_scroll: ScrollHandle::new(),
+            permission_overlay: None,
             _subscriptions: vec![
                 sub_auth_email,
                 sub_composer,
@@ -179,6 +202,7 @@ impl NomiBotApp {
                 sub_cmd,
                 sub_memory,
                 sub_new_crew,
+                sub_agy_code,
             ],
         }
     }
@@ -244,12 +268,194 @@ impl NomiBotApp {
             .update(cx, |s, cx| s.set_value("", window, cx));
         cx.notify();
     }
+
+    pub fn submit_antigravity_auth_code(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let code = self.antigravity_code_input.read(cx).value().to_string();
+        if self.state.save_antigravity_auth_code(&code) {
+            self.antigravity_code_input
+                .update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn open_model_picker_dialog(&mut self, cx: &mut Context<Self>) {
+        self.state.open_model_picker();
+        let prov = self.state.model_picker_provider;
+        self.fetch_models_for_provider(prov, false, cx);
+        cx.notify();
+    }
+
+    pub fn pick_composer_attachments(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach files".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |app, cx| {
+                    app.state.add_file_attachments(paths);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn fetch_models_for_provider(
+        &mut self,
+        provider: state::ModelPickerProvider,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !force
+            && matches!(
+                self.state.model_picker_cache.get(&provider),
+                Some(state::ModelFetchState::Loading | state::ModelFetchState::Loaded(_))
+            )
+        {
+            return;
+        }
+        self.state
+            .model_picker_cache
+            .insert(provider, state::ModelFetchState::Loading);
+        cx.notify();
+
+        let runtime = self.state.runtime.clone();
+        let api_params = match provider {
+            state::ModelPickerProvider::Api(kind) => Some(self.state.api_provider_fetch_params(kind)),
+            state::ModelPickerProvider::Cli(_) => None,
+        };
+
+        cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    match provider {
+                        state::ModelPickerProvider::Cli(flavor) => {
+                            nomibot_agent::fetch_cli_models(flavor).await
+                        }
+                        state::ModelPickerProvider::Api(kind) => {
+                            let (base_url, api_key) = api_params.unwrap_or_default();
+                            nomibot_agent::fetch_api_models(kind, &base_url, api_key.as_deref())
+                                .await
+                        }
+                    }
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("Model fetch failed: {e}")));
+
+            let _ = this.update(cx, |app, cx| {
+                let next = match result {
+                    Ok(models) if !models.is_empty() => state::ModelFetchState::Loaded(models),
+                    Ok(_) => state::ModelFetchState::Error(format!(
+                        "{} returned no available models.",
+                        provider.label()
+                    )),
+                    Err(err) => state::ModelFetchState::Error(err),
+                };
+                app.state.model_picker_cache.insert(provider, next);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_permission_guide(
+        &mut self,
+        kind: ComputerPermissionKind,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.permissions.active_guide = Some(kind);
+        open_system_settings(kind);
+
+        #[cfg(target_os = "macos")]
+        {
+            use gpui::{point, WindowBackgroundAppearance, WindowKind};
+            use permissions::{
+                compute_overlay_origin_for_settings_window, find_system_settings_window_rect,
+                sync_overlay_window_appearance_and_position,
+            };
+            use views::permissions::{
+                PermissionGuideOverlay, PERMISSION_OVERLAY_HEIGHT, PERMISSION_OVERLAY_WIDTH,
+            };
+
+            if let Some(existing) = self.permission_overlay.take() {
+                let _ = existing.update(cx, |_, window, _| {
+                    window.remove_window();
+                });
+            }
+
+            let app_path = self.state.permissions.app_path.clone();
+            let overlay_size = size(px(PERMISSION_OVERLAY_WIDTH), px(PERMISSION_OVERLAY_HEIGHT));
+            let origin = if let Some(settings) = find_system_settings_window_rect() {
+                let (x, y) = compute_overlay_origin_for_settings_window(
+                    settings,
+                    PERMISSION_OVERLAY_WIDTH,
+                    PERMISSION_OVERLAY_HEIGHT,
+                );
+                point(px(x), px(y))
+            } else {
+                cx.primary_display()
+                    .map(|d| {
+                        let b = d.bounds();
+                        let x = b.origin.x + (b.size.width - overlay_size.width) * 0.58;
+                        let y = b.origin.y + (b.size.height - overlay_size.height) * 0.62;
+                        point(x, y)
+                    })
+                    .unwrap_or_else(|| point(px(580.0), px(260.0)))
+            };
+            let bounds = Bounds::new(origin, overlay_size);
+
+            if let Ok(handle) = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: None,
+                    focus: false,
+                    show: true,
+                    kind: WindowKind::PopUp,
+                    is_movable: true,
+                    is_resizable: false,
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|cx| PermissionGuideOverlay::new(kind, app_path, cx)),
+            ) {
+                self.permission_overlay = Some(handle.into());
+                sync_overlay_window_appearance_and_position(
+                    PERMISSION_OVERLAY_WIDTH,
+                    PERMISSION_OVERLAY_HEIGHT,
+                );
+            }
+        }
+
+        cx.notify();
+    }
+
+    pub fn close_permission_guide(&mut self, cx: &mut Context<Self>) {
+        self.state.permissions.active_guide = None;
+        if let Some(existing) = self.permission_overlay.take() {
+            let _ = existing.update(cx, |_, window, _| {
+                window.remove_window();
+            });
+        }
+    }
 }
 
 impl Render for NomiBotApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.state.auth.is_authenticated() {
             return self.render_auth_screen(window, cx).into_any_element();
+        }
+        if !self.state.permissions.completed {
+            return self.render_permissions_screen(window, cx).into_any_element();
+        }
+        if !self.state.agent_setup_completed {
+            return self.render_agent_setup_screen(window, cx).into_any_element();
         }
 
         let t = NomiTokens::for_mode(self.state.dark_mode);
@@ -259,6 +465,7 @@ impl Render for NomiBotApp {
             NavPage::Chats | NavPage::Channels => {
                 self.render_chat_stage(window, cx).into_any_element()
             }
+            NavPage::WorkspaceHub => self.render_workspace_hub(window, cx).into_any_element(),
             NavPage::Scout => self.render_scout_stage(cx).into_any_element(),
             NavPage::Workflows => self.render_workflows_stage(cx).into_any_element(),
             NavPage::Plugins => self.render_plugins_stage(cx).into_any_element(),

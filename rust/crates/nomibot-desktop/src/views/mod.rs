@@ -1,3 +1,4 @@
+pub mod agent_setup;
 pub mod auth;
 pub mod chat;
 pub mod chrome;
@@ -7,7 +8,9 @@ pub mod home;
 pub mod host;
 pub mod inspector;
 pub mod overlays;
+pub mod permissions;
 pub mod plugins;
 pub mod scout;
 pub mod showcase_session;
 pub mod workflows;
+pub mod workspace_hub;
