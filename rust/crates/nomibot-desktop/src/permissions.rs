@@ -164,6 +164,7 @@ pub fn start_macos_file_drag(path: &Path) -> bool {
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScreenRect {
     pub x: f32,
@@ -175,6 +176,7 @@ pub struct ScreenRect {
 /// Computes the top-left origin `(x, y)` for the floating permission guide overlay so that
 /// it centers horizontally over macOS System Settings' right-hand content pane (past the
 /// ~215px sidebar) and anchors its bottom instruction card near the bottom of the window.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn compute_overlay_origin_for_settings_window(
     settings: ScreenRect,
     overlay_width: f32,
