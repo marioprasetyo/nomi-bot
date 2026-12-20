@@ -506,8 +506,11 @@ mod macos_overlay {
     use crate::ds::tokens::{CrewId, R_PILL, R_SM};
     use crate::permissions::{
         open_system_settings, probe_system_permissions, reveal_app_in_finder,
-        start_macos_file_drag, ComputerPermissionKind,
+        start_macos_file_drag, sync_overlay_window_appearance_and_position, ComputerPermissionKind,
     };
+
+    pub const PERMISSION_OVERLAY_WIDTH: f32 = 336.0;
+    pub const PERMISSION_OVERLAY_HEIGHT: f32 = 520.0;
 
     pub struct PermissionGuideOverlay {
         pub kind: ComputerPermissionKind,
@@ -521,24 +524,33 @@ mod macos_overlay {
             app_path: PathBuf,
             cx: &mut Context<Self>,
         ) -> Self {
-            cx.spawn(async move |this, cx| loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(1200))
-                    .await;
-                let (sr, ax) = probe_system_permissions();
-                let done = this.update(cx, |overlay, cx| {
-                    let granted = match overlay.kind {
-                        ComputerPermissionKind::ScreenRecording => sr,
-                        ComputerPermissionKind::Accessibility => ax,
-                    };
-                    if granted {
-                        cx.notify();
+            cx.spawn(async move |this, cx| {
+                let mut tick: u32 = 0;
+                loop {
+                    let delay_ms = if tick < 10 { 300 } else { 1000 };
+                    tick = tick.saturating_add(1);
+                    cx.background_executor()
+                        .timer(Duration::from_millis(delay_ms))
+                        .await;
+                    let (sr, ax) = probe_system_permissions();
+                    let done = this.update(cx, |overlay, cx| {
+                        sync_overlay_window_appearance_and_position(
+                            PERMISSION_OVERLAY_WIDTH,
+                            PERMISSION_OVERLAY_HEIGHT,
+                        );
+                        let granted = match overlay.kind {
+                            ComputerPermissionKind::ScreenRecording => sr,
+                            ComputerPermissionKind::Accessibility => ax,
+                        };
+                        if granted {
+                            cx.notify();
+                        }
+                        granted
+                    });
+                    match done {
+                        Ok(true) | Err(_) => break,
+                        Ok(false) => {}
                     }
-                    granted
-                });
-                match done {
-                    Ok(true) | Err(_) => break,
-                    Ok(false) => {}
                 }
             })
             .detach();
@@ -568,9 +580,9 @@ impl Render for PermissionGuideOverlay {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(5.0))
+            .gap(px(6.0))
             .py(px(6.0));
-        for _ in 0..20 {
+        for _ in 0..26 {
             dotted_line = dotted_line.child(
                 div()
                     .w(px(3.0))
@@ -641,7 +653,8 @@ impl Render for PermissionGuideOverlay {
         let kind = self.kind;
         let mut instruction_card = div()
             .w(px(306.0))
-            .pt(px(24.0))
+            .mt(px(20.0))
+            .pt(px(30.0))
             .pb(px(18.0))
             .px(px(18.0))
             .rounded(px(16.0))
@@ -752,12 +765,14 @@ impl Render for PermissionGuideOverlay {
                     .flex()
                     .flex_col()
                     .items_center()
+                    .child(instruction_card)
                     .child(
                         div()
-                            .mb(px(-18.0))
+                            .absolute()
+                            .top(px(0.0))
+                            .left(px(66.0))
                             .child(drag_chip),
-                    )
-                    .child(instruction_card),
+                    ),
             )
     }
 }
@@ -939,4 +954,6 @@ fn render_drag_grip() -> AnyElement {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos_overlay::PermissionGuideOverlay;
+pub use macos_overlay::{
+    PermissionGuideOverlay, PERMISSION_OVERLAY_HEIGHT, PERMISSION_OVERLAY_WIDTH,
+};

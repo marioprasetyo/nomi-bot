@@ -260,7 +260,13 @@ impl NomiBotApp {
         #[cfg(target_os = "macos")]
         {
             use gpui::{point, WindowBackgroundAppearance, WindowKind};
-            use views::permissions::PermissionGuideOverlay;
+            use permissions::{
+                compute_overlay_origin_for_settings_window, find_system_settings_window_rect,
+                sync_overlay_window_appearance_and_position,
+            };
+            use views::permissions::{
+                PermissionGuideOverlay, PERMISSION_OVERLAY_HEIGHT, PERMISSION_OVERLAY_WIDTH,
+            };
 
             if let Some(existing) = self.permission_overlay.take() {
                 let _ = existing.update(cx, |_, window, _| {
@@ -269,16 +275,24 @@ impl NomiBotApp {
             }
 
             let app_path = self.state.permissions.app_path.clone();
-            let overlay_size = size(px(336.0), px(456.0));
-            let origin = cx
-                .primary_display()
-                .map(|d| {
-                    let b = d.bounds();
-                    let x = b.origin.x + (b.size.width - overlay_size.width) * 0.52;
-                    let y = b.origin.y + (b.size.height - overlay_size.height) * 0.72;
-                    point(x, y)
-                })
-                .unwrap_or_else(|| point(px(520.0), px(340.0)));
+            let overlay_size = size(px(PERMISSION_OVERLAY_WIDTH), px(PERMISSION_OVERLAY_HEIGHT));
+            let origin = if let Some(settings) = find_system_settings_window_rect() {
+                let (x, y) = compute_overlay_origin_for_settings_window(
+                    settings,
+                    PERMISSION_OVERLAY_WIDTH,
+                    PERMISSION_OVERLAY_HEIGHT,
+                );
+                point(px(x), px(y))
+            } else {
+                cx.primary_display()
+                    .map(|d| {
+                        let b = d.bounds();
+                        let x = b.origin.x + (b.size.width - overlay_size.width) * 0.58;
+                        let y = b.origin.y + (b.size.height - overlay_size.height) * 0.62;
+                        point(x, y)
+                    })
+                    .unwrap_or_else(|| point(px(580.0), px(260.0)))
+            };
             let bounds = Bounds::new(origin, overlay_size);
 
             if let Ok(handle) = cx.open_window(
@@ -296,6 +310,10 @@ impl NomiBotApp {
                 |_, cx| cx.new(|cx| PermissionGuideOverlay::new(kind, app_path, cx)),
             ) {
                 self.permission_overlay = Some(handle.into());
+                sync_overlay_window_appearance_and_position(
+                    PERMISSION_OVERLAY_WIDTH,
+                    PERMISSION_OVERLAY_HEIGHT,
+                );
             }
         }
 

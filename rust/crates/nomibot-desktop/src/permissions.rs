@@ -164,6 +164,60 @@ pub fn start_macos_file_drag(path: &Path) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Computes the top-left origin `(x, y)` for the floating permission guide overlay so that
+/// it centers horizontally over macOS System Settings' right-hand content pane (past the
+/// ~215px sidebar) and anchors its bottom instruction card near the bottom of the window.
+pub fn compute_overlay_origin_for_settings_window(
+    settings: ScreenRect,
+    overlay_width: f32,
+    overlay_height: f32,
+) -> (f32, f32) {
+    let sidebar_w = (settings.width * 0.30).clamp(190.0, 224.0);
+    let content_x = settings.x + sidebar_w;
+    let content_w = (settings.width - sidebar_w).max(overlay_width);
+    let x = content_x + (content_w - overlay_width) * 0.5;
+    let ideal_y = settings.y + settings.height - overlay_height - 22.0;
+    let min_y = settings.y + 84.0;
+    let y = ideal_y.max(min_y);
+    (x, y)
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn find_system_settings_window_rect() -> Option<ScreenRect> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_window::find_system_settings_rect()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn sync_overlay_window_appearance_and_position(
+    overlay_width: f32,
+    overlay_height: f32,
+) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos_window::sync_overlay_window(overlay_width, overlay_height)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (overlay_width, overlay_height);
+        false
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn macos_screen_recording_granted() -> bool {
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -346,6 +400,216 @@ mod macos_drag {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)]
+mod macos_window {
+    use super::{compute_overlay_origin_for_settings_window, ScreenRect};
+    use objc::runtime::{Object, BOOL, NO};
+    use objc::{class, msg_send, sel, sel_impl};
+    use std::ffi::{c_void, CStr, CString};
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct NSPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct NSSize {
+        width: f64,
+        height: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct NSRect {
+        origin: NSPoint,
+        size: NSSize,
+    }
+
+    unsafe impl objc::Encode for NSPoint {
+        fn encode() -> objc::Encoding {
+            unsafe { objc::Encoding::from_str("{CGPoint=dd}") }
+        }
+    }
+
+    unsafe impl objc::Encode for NSSize {
+        fn encode() -> objc::Encoding {
+            unsafe { objc::Encoding::from_str("{CGSize=dd}") }
+        }
+    }
+
+    unsafe impl objc::Encode for NSRect {
+        fn encode() -> objc::Encoding {
+            unsafe { objc::Encoding::from_str("{CGRect={CGPoint=dd}{CGSize=dd}}") }
+        }
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *const c_void;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *const c_void);
+    }
+
+    unsafe fn ns_string(s: &str) -> *mut Object {
+        let c = CString::new(s).expect("valid CString");
+        msg_send![class!(NSString), stringWithUTF8String: c.as_ptr()]
+    }
+
+    unsafe fn dict_f64(dict: *mut Object, key: &str) -> Option<f64> {
+        let k = ns_string(key);
+        let val: *mut Object = msg_send![dict, objectForKey: k];
+        if val.is_null() {
+            return None;
+        }
+        let num: f64 = msg_send![val, doubleValue];
+        Some(num)
+    }
+
+    pub fn find_system_settings_rect() -> Option<ScreenRect> {
+        // kCGWindowListOptionOnScreenOnly (1 << 0) | kCGWindowListExcludeDesktopElements (1 << 4)
+        const OPTIONS: u32 = (1 << 0) | (1 << 4);
+        unsafe {
+            let list_ptr = CGWindowListCopyWindowInfo(OPTIONS, 0);
+            if list_ptr.is_null() {
+                return None;
+            }
+            let array = list_ptr as *mut Object;
+            let count: usize = msg_send![array, count];
+            let owner_key = ns_string("kCGWindowOwnerName");
+            let layer_key = ns_string("kCGWindowLayer");
+            let bounds_key = ns_string("kCGWindowBounds");
+
+            let mut best: Option<ScreenRect> = None;
+            for idx in 0..count {
+                let dict: *mut Object = msg_send![array, objectAtIndex: idx];
+                if dict.is_null() {
+                    continue;
+                }
+                let layer_obj: *mut Object = msg_send![dict, objectForKey: layer_key];
+                if !layer_obj.is_null() {
+                    let layer: i32 = msg_send![layer_obj, intValue];
+                    if layer != 0 {
+                        continue;
+                    }
+                }
+                let owner_obj: *mut Object = msg_send![dict, objectForKey: owner_key];
+                if owner_obj.is_null() {
+                    continue;
+                }
+                let utf8: *const std::os::raw::c_char = msg_send![owner_obj, UTF8String];
+                if utf8.is_null() {
+                    continue;
+                }
+                let owner = CStr::from_ptr(utf8).to_string_lossy();
+                if owner != "System Settings" && owner != "System Preferences" {
+                    continue;
+                }
+                let bounds_dict: *mut Object = msg_send![dict, objectForKey: bounds_key];
+                if bounds_dict.is_null() {
+                    continue;
+                }
+                let (Some(x), Some(y), Some(w), Some(h)) = (
+                    dict_f64(bounds_dict, "X"),
+                    dict_f64(bounds_dict, "Y"),
+                    dict_f64(bounds_dict, "Width"),
+                    dict_f64(bounds_dict, "Height"),
+                ) else {
+                    continue;
+                };
+                if w < 380.0 || h < 260.0 {
+                    continue;
+                }
+                let rect = ScreenRect {
+                    x: x as f32,
+                    y: y as f32,
+                    width: w as f32,
+                    height: h as f32,
+                };
+                best = match best {
+                    Some(prev) if prev.width * prev.height >= rect.width * rect.height => {
+                        Some(prev)
+                    }
+                    _ => Some(rect),
+                };
+            }
+
+            CFRelease(list_ptr);
+            best
+        }
+    }
+
+    pub fn sync_overlay_window(overlay_width: f32, overlay_height: f32) -> bool {
+        unsafe {
+            let ns_app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+            if ns_app.is_null() {
+                return false;
+            }
+            let windows: *mut Object = msg_send![ns_app, windows];
+            if windows.is_null() {
+                return false;
+            }
+            let count: usize = msg_send![windows, count];
+            let panel_cls = class!(NSPanel);
+            let mut panel: *mut Object = std::ptr::null_mut();
+            for idx in 0..count {
+                let win: *mut Object = msg_send![windows, objectAtIndex: idx];
+                if win.is_null() {
+                    continue;
+                }
+                let is_panel: BOOL = msg_send![win, isKindOfClass: panel_cls];
+                if is_panel != NO {
+                    panel = win;
+                }
+            }
+            if panel.is_null() {
+                return false;
+            }
+
+            // Strip macOS's default rectangular window shadow around the transparent overlay.
+            let _: () = msg_send![panel, setHasShadow: NO];
+            let _: () = msg_send![panel, setOpaque: NO];
+            let clear: *mut Object = msg_send![class!(NSColor), clearColor];
+            let _: () = msg_send![panel, setBackgroundColor: clear];
+            // NSFloatingWindowLevel = 3
+            let _: () = msg_send![panel, setLevel: 3i64];
+
+            let Some(settings) = find_system_settings_rect() else {
+                return false;
+            };
+            let screens: *mut Object = msg_send![class!(NSScreen), screens];
+            if screens.is_null() {
+                return false;
+            }
+            let screen_count: usize = msg_send![screens, count];
+            if screen_count == 0 {
+                return false;
+            }
+            let primary_screen: *mut Object = msg_send![screens, objectAtIndex: 0usize];
+            let primary_frame: NSRect = msg_send![primary_screen, frame];
+            let primary_h = primary_frame.size.height;
+
+            let (top_left_x, top_left_y) =
+                compute_overlay_origin_for_settings_window(settings, overlay_width, overlay_height);
+            let cocoa_y = primary_h - (top_left_y as f64) - (overlay_height as f64);
+            let _: () = msg_send![
+                panel,
+                setFrameOrigin: NSPoint {
+                    x: top_left_x as f64,
+                    y: cocoa_y,
+                }
+            ];
+            true
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,5 +662,22 @@ mod tests {
         assert!(!st.all_granted());
         st.accessibility_granted = true;
         assert!(st.all_granted());
+    }
+
+    #[test]
+    fn overlay_origin_centers_over_system_settings_right_content_pane() {
+        let settings = ScreenRect {
+            x: 200.0,
+            y: 60.0,
+            width: 715.0,
+            height: 740.0,
+        };
+        let (x, y) = compute_overlay_origin_for_settings_window(settings, 336.0, 520.0);
+        // Right pane starts past the ~214.5px sidebar (~414.5) and spans ~500.5px.
+        let right_pane_center = 200.0 + 715.0 * 0.30 + (715.0 * 0.70) * 0.5;
+        let overlay_center = x + 336.0 * 0.5;
+        assert!((overlay_center - right_pane_center).abs() < 1.0);
+        assert!(y >= settings.y + 84.0);
+        assert!((y + 520.0 - (settings.y + settings.height - 22.0)).abs() < 1.0);
     }
 }
