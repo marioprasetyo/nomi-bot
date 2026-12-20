@@ -24,6 +24,7 @@ pub const CHAT_PAGE_SIZE: usize = 20;
 pub const SHOWCASE_PAGE_SIZE: usize = 2;
 pub const AGENT_SETUP_COMPLETED_META_KEY: &str = "onboarding.agent_setup_v1";
 pub const DEFAULT_CLI_FLAVOR_META_KEY: &str = "workspace.default_cli_flavor";
+pub const ANTIGRAVITY_AUTH_CODE_META_KEY: &str = "provider.antigravity.auth_code";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DsGalleryTab {
@@ -97,6 +98,7 @@ pub struct DesktopAppState {
     pub agent_setup_completed: bool,
     pub agent_setup_reopened_from_app: bool,
     pub default_cli_flavor: Option<AcpFlavor>,
+    pub antigravity_auth_code_saved: bool,
 
     pub active_page: NavPage,
     pub rail_open: bool,
@@ -246,6 +248,16 @@ impl DesktopAppState {
             .ok()
             .flatten()
             .and_then(|raw| serde_json::from_str::<AcpFlavor>(&raw).ok());
+        let saved_agy_code = engine
+            .storage
+            .get_meta(ANTIGRAVITY_AUTH_CODE_META_KEY)
+            .ok()
+            .flatten()
+            .filter(|raw| !raw.trim().is_empty());
+        let antigravity_auth_code_saved = saved_agy_code.is_some();
+        if let Some(code) = saved_agy_code {
+            std::env::set_var("ANTIGRAVITY_AUTH_CODE", code);
+        }
 
         let event_rx = engine.subscribe_events_rx();
         let live_rx = engine.subscribe_live_rx();
@@ -263,6 +275,7 @@ impl DesktopAppState {
             agent_setup_completed,
             agent_setup_reopened_from_app: false,
             default_cli_flavor,
+            antigravity_auth_code_saved,
             active_page: NavPage::ShowcaseSession,
             rail_open: true,
             rail_tab: RailTab::Crew,
@@ -551,6 +564,35 @@ impl DesktopAppState {
         self.cli_subscriptions = detect_cli_subscriptions();
         self.agent_setup_completed = false;
         self.agent_setup_reopened_from_app = true;
+    }
+
+    pub fn save_antigravity_auth_code(&mut self, raw_code: &str) -> bool {
+        let trimmed = raw_code.trim();
+        if trimmed.is_empty() {
+            self.status_banner = Some("Paste the Antigravity auth code first.".into());
+            return false;
+        }
+        let _ = self
+            .engine
+            .storage
+            .set_meta(ANTIGRAVITY_AUTH_CODE_META_KEY, trimmed);
+        std::env::set_var("ANTIGRAVITY_AUTH_CODE", trimmed);
+        self.antigravity_auth_code_saved = true;
+        self.cli_subscriptions = detect_cli_subscriptions();
+        self.status_banner = None;
+        self.toast_message = Some("Saved Antigravity auth code — ready for your crew.".into());
+        true
+    }
+
+    pub fn clear_antigravity_auth_code(&mut self) {
+        let _ = self
+            .engine
+            .storage
+            .delete_meta(ANTIGRAVITY_AUTH_CODE_META_KEY);
+        std::env::remove_var("ANTIGRAVITY_AUTH_CODE");
+        self.antigravity_auth_code_saved = false;
+        self.cli_subscriptions = detect_cli_subscriptions();
+        self.toast_message = Some("Cleared saved Antigravity auth code.".into());
     }
 
     pub fn drain_streams(&mut self) -> bool {
@@ -1665,6 +1707,30 @@ mod tests {
                 after_restart.default_cli_flavor,
                 Some(AcpFlavor::Antigravity)
             );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn antigravity_auth_code_saves_persists_and_clears_cleanly() {
+        let dir = std::env::temp_dir()
+            .join(format!("nomibot-agy-code-{}", uuid::Uuid::new_v4()));
+        {
+            let mut state = DesktopAppState::boot_for_test_at(&dir);
+            assert!(!state.save_antigravity_auth_code("   "));
+            assert!(state.save_antigravity_auth_code("agy-code-demo-123456"));
+            assert!(state.antigravity_auth_code_saved);
+            assert!(state
+                .cli_subscriptions
+                .iter()
+                .find(|s| s.spec.flavor == AcpFlavor::Antigravity)
+                .is_some_and(|s| s.authenticated));
+        }
+        {
+            let mut reopened = DesktopAppState::boot_for_test_at(&dir);
+            assert!(reopened.antigravity_auth_code_saved);
+            reopened.clear_antigravity_auth_code();
+            assert!(!reopened.antigravity_auth_code_saved);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

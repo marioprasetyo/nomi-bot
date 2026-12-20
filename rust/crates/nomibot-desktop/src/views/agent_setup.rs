@@ -2,6 +2,7 @@ use gpui::{
     div, prelude::*, px, relative, rgba, AnyElement, ClipboardItem, Context, FontWeight,
     IntoElement, SharedString, Window,
 };
+use gpui_component::input::Input;
 use gpui_component::{Icon, IconName, TitleBar};
 use nomibot_core::AcpFlavor;
 
@@ -367,7 +368,7 @@ impl NomiBotApp {
             );
         }
 
-        div()
+        let row = div()
             .w_full()
             .px(px(16.0))
             .py(px(12.0))
@@ -418,7 +419,65 @@ impl NomiBotApp {
                             .child(meta_line),
                     ),
             )
-            .child(actions)
-            .into_any_element()
+            .child(actions);
+
+        if flavor == AcpFlavor::Antigravity {
+            let mut auth_bar = div()
+                .w_full()
+                .px(px(16.0))
+                .pb(px(12.0))
+                .pl(px(60.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&self.antigravity_code_input)),
+                )
+                .child(
+                    nv_button(
+                        "setup-agy-save-code",
+                        "Save code",
+                        NvButtonVariant::Secondary,
+                        NvButtonSize::Sm,
+                        None,
+                        None,
+                        t,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.submit_antigravity_auth_code(window, cx);
+                    })),
+                );
+            if self.state.antigravity_auth_code_saved {
+                auth_bar = auth_bar
+                    .child(nv_badge("Code saved", NvBadgeTone::Accent, true, t))
+                    .child(
+                        nv_button(
+                            "setup-agy-clear-code",
+                            "Clear",
+                            NvButtonVariant::Ghost,
+                            NvButtonSize::Sm,
+                            None,
+                            None,
+                            t,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.clear_antigravity_auth_code();
+                            cx.notify();
+                        })),
+                    );
+            }
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(row)
+                .child(auth_bar)
+                .into_any_element();
+        }
+
+        row.into_any_element()
     }
 }

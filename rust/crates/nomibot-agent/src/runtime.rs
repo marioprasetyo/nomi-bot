@@ -292,6 +292,7 @@ fn detect_authenticated(flavor: AcpFlavor) -> bool {
         }
         AcpFlavor::Antigravity => {
             has_non_empty_env("ANTIGRAVITY_API_KEY")
+                || has_non_empty_env("ANTIGRAVITY_AUTH_CODE")
                 || home.as_ref().is_some_and(|h| {
                     h.join(".gemini/antigravity").is_dir()
                         || h.join(".config/antigravity/auth.json").is_file()
