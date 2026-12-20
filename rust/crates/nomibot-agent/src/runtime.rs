@@ -654,6 +654,85 @@ pub fn parse_cli_stream_line(protocol: CliProtocol, raw: &str) -> Option<CliStre
             }
         }
         CliProtocol::AntigravityStreamJson => {
+            if let Some(ev_name) = msg.get("event").and_then(Value::as_str) {
+                return match ev_name {
+                    "init" => {
+                        let model = msg
+                            .get("init")
+                            .and_then(|i| i.get("model"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("Antigravity");
+                        Some(CliStreamEvent::ThinkingDelta(format!(
+                            "Starting Antigravity ({model})…\n"
+                        )))
+                    }
+                    "step_update" => {
+                        let step = msg.get("step_update")?;
+                        if let Some(td) = step
+                            .get("text_delta")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            return Some(CliStreamEvent::TextDelta(td.to_owned()));
+                        }
+                        if let Some(th) = step
+                            .get("thinking_delta")
+                            .or_else(|| step.get("thought_delta"))
+                            .or_else(|| step.get("reasoning_delta"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            return Some(CliStreamEvent::ThinkingDelta(th.to_owned()));
+                        }
+                        let state = step.get("state").and_then(Value::as_str).unwrap_or("");
+                        let step_type = step.get("step_type").and_then(Value::as_str).unwrap_or("");
+                        if state == "ACTIVE"
+                            && !step_type.is_empty()
+                            && step_type != "user_input"
+                            && step_type != "agent_response"
+                        {
+                            return Some(CliStreamEvent::ThinkingDelta(format!(
+                                "Step: {}…\n",
+                                step_type.replace('_', " ")
+                            )));
+                        }
+                        None
+                    }
+                    "result" => {
+                        let res = msg.get("result")?;
+                        let status = res.get("status").and_then(Value::as_str).unwrap_or("");
+                        if status.eq_ignore_ascii_case("error")
+                            || status.eq_ignore_ascii_case("failed")
+                        {
+                            let err = res
+                                .get("error")
+                                .or_else(|| res.get("message"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("Antigravity CLI returned an error.");
+                            Some(CliStreamEvent::Error(err.to_owned()))
+                        } else if let Some(resp) = res
+                            .get("response")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            Some(CliStreamEvent::FallbackText(resp.to_owned()))
+                        } else {
+                            Some(CliStreamEvent::Done)
+                        }
+                    }
+                    "error" => {
+                        let err = msg
+                            .get("error")
+                            .and_then(|e| e.get("message").or(Some(e)))
+                            .or_else(|| msg.get("message"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("Antigravity CLI error.");
+                        Some(CliStreamEvent::Error(err.to_owned()))
+                    }
+                    _ => None,
+                };
+            }
+
             let kind = msg.get("type").and_then(Value::as_str)?;
             match kind {
                 "stream_event" => {
@@ -961,7 +1040,9 @@ impl AgentRuntime for AcpCliRuntime {
         let stderr = child.stderr.take();
         let mut reader = BufReader::new(stdout).lines();
 
+        let started = std::time::Instant::now();
         let mut collected_text = String::new();
+        let mut collected_thinking = String::new();
         let mut fallback_text = String::new();
         let mut blocks = Vec::new();
         let mut stream_err: Option<String> = None;
@@ -991,6 +1072,7 @@ impl AgentRuntime for AcpCliRuntime {
                         });
                     }
                     CliStreamEvent::ThinkingDelta(delta) => {
+                        collected_thinking.push_str(&delta);
                         let _ = self.live_tx.send(LiveNotification::ThinkingDelta {
                             agent_id: input.agent.id.clone(),
                             conversation_id: input.conversation_id.clone(),
@@ -1057,6 +1139,19 @@ impl AgentRuntime for AcpCliRuntime {
         } else {
             fallback_text.trim().to_owned()
         };
+
+        if !collected_thinking.trim().is_empty() {
+            let secs = started.elapsed().as_secs_f32();
+            blocks.insert(
+                0,
+                ContentBlock::Reasoning {
+                    text: format!(
+                        "Thought for {secs:.1}s\n{}",
+                        collected_thinking.trim()
+                    ),
+                },
+            );
+        }
 
         if final_text.is_empty() && !stderr_text.trim().is_empty() {
             return Err(CoreError::runtime(

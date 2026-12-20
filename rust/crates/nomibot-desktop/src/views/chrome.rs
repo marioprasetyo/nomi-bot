@@ -853,9 +853,7 @@ impl NomiBotApp {
                     &t,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.state.add_sample_attachment();
-                    this.state.toast_message = Some("Attached sample file to message".into());
-                    cx.notify();
+                    this.pick_composer_attachments(cx);
                 })),
             )
             .child(
@@ -901,31 +899,6 @@ impl NomiBotApp {
             .items_center()
             .gap(px(6.0))
             .flex_shrink_0()
-            .child(
-                div()
-                    .id("cmp-skill-btn")
-                    .w(px(28.0))
-                    .h(px(28.0))
-                    .rounded(px(R_SM))
-                    .hover(|s| s.bg(t.surface_hover))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.composer.update(cx, |s, cx| {
-                            s.insert("$", window, cx);
-                            s.focus(window, cx);
-                        });
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.text_3)
-                            .child("$"),
-                    ),
-            )
             .child(
                 nv_button(
                     "cmp-send",

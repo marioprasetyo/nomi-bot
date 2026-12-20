@@ -289,6 +289,24 @@ impl NomiBotApp {
         cx.notify();
     }
 
+    pub fn pick_composer_attachments(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach files".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |app, cx| {
+                    app.state.add_file_attachments(paths);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn fetch_models_for_provider(
         &mut self,
         provider: state::ModelPickerProvider,

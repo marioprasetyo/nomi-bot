@@ -26,6 +26,7 @@ pub const CHAT_PAGE_SIZE: usize = 20;
 pub const SHOWCASE_PAGE_SIZE: usize = 2;
 pub const AGENT_SETUP_COMPLETED_META_KEY: &str = "onboarding.agent_setup_v1";
 pub const DEFAULT_CLI_FLAVOR_META_KEY: &str = "workspace.default_cli_flavor";
+pub const SESSION_MODEL_SELECTION_META_KEY: &str = "workspace.session_model_selection";
 pub const ANTIGRAVITY_AUTH_CODE_META_KEY: &str = "provider.antigravity.auth_code";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,8 @@ pub struct ComposerAttachment {
     pub id: String,
     pub name: String,
     pub detail: String,
+    pub path: std::path::PathBuf,
+    pub size_bytes: u64,
     pub status: FileChipStatus,
 }
 
@@ -540,11 +543,28 @@ impl DesktopAppState {
                 .set_meta(DEFAULT_CLI_FLAVOR_META_KEY, &raw);
         }
 
-        let default_model = subscription_specs()
-            .iter()
-            .find(|s| s.flavor == flavor)
-            .map(|s| s.default_model.to_owned())
-            .unwrap_or_else(|| "default".to_owned());
+        let default_model = self
+            .engine
+            .storage
+            .get_meta(SESSION_MODEL_SELECTION_META_KEY)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .filter(|v| {
+                v.get("provider_kind").and_then(|x| x.as_str()) == Some("cli")
+                    && v.get("flavor")
+                        .and_then(|x| serde_json::from_value::<AcpFlavor>(x.clone()).ok())
+                        == Some(flavor)
+            })
+            .and_then(|v| v.get("model_id").and_then(|x| x.as_str()).map(str::to_owned))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                subscription_specs()
+                    .iter()
+                    .find(|s| s.flavor == flavor)
+                    .map(|s| s.default_model.to_owned())
+                    .unwrap_or_else(|| "default".to_owned())
+            });
         let label = subscription_specs()
             .iter()
             .find(|s| s.flavor == flavor)
@@ -720,17 +740,24 @@ impl DesktopAppState {
 
         let patch = match provider {
             ModelPickerProvider::Cli(fl) => {
-                if apply_to_all {
-                    self.default_cli_flavor = Some(fl);
-                    self.new_crew_runtime = AgentRuntimeKind::AcpCli;
-                    self.new_crew_acp_flavor = fl;
-                    if let Ok(raw) = serde_json::to_string(&fl) {
-                        let _ = self
-                            .engine
-                            .storage
-                            .set_meta(DEFAULT_CLI_FLAVOR_META_KEY, &raw);
-                    }
+                self.default_cli_flavor = Some(fl);
+                self.new_crew_runtime = AgentRuntimeKind::AcpCli;
+                self.new_crew_acp_flavor = fl;
+                if let Ok(raw) = serde_json::to_string(&fl) {
+                    let _ = self
+                        .engine
+                        .storage
+                        .set_meta(DEFAULT_CLI_FLAVOR_META_KEY, &raw);
                 }
+                let _ = self.engine.storage.set_meta(
+                    SESSION_MODEL_SELECTION_META_KEY,
+                    &json!({
+                        "provider_kind": "cli",
+                        "flavor": fl,
+                        "model_id": model_id,
+                    })
+                    .to_string(),
+                );
                 AgentPatch {
                     runtime_kind: Some(AgentRuntimeKind::AcpCli),
                     acp_flavor: Some(fl),
@@ -740,6 +767,15 @@ impl DesktopAppState {
             }
             ModelPickerProvider::Api(kind) => {
                 let preset = provider_preset_defaults(kind);
+                let _ = self.engine.storage.set_meta(
+                    SESSION_MODEL_SELECTION_META_KEY,
+                    &json!({
+                        "provider_kind": "api",
+                        "provider_id": preset.id,
+                        "model_id": model_id,
+                    })
+                    .to_string(),
+                );
                 AgentPatch {
                     runtime_kind: Some(AgentRuntimeKind::Native),
                     provider_id: Some(preset.id.to_owned()),
@@ -952,20 +988,33 @@ impl DesktopAppState {
         }
     }
 
-    pub fn add_sample_attachment(&mut self) {
-        let idx = self.composer_attachments.len() + 1;
-        let samples = [
-            ("notes-summary.md", "14 KB · Ready", FileChipStatus::Ready),
-            ("receipt-scan.pdf", "420 KB · Ready", FileChipStatus::Ready),
-            ("config.json", "2 KB · Ready", FileChipStatus::Ready),
-        ];
-        let (name, detail, status) = samples[(idx - 1) % samples.len()];
-        self.composer_attachments.push(ComposerAttachment {
-            id: uuid::Uuid::new_v4().to_string(),
-            name: name.to_owned(),
-            detail: detail.to_owned(),
-            status,
-        });
+    pub fn add_file_attachments(&mut self, paths: Vec<std::path::PathBuf>) {
+        let mut added = 0usize;
+        for path in paths {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_owned();
+            let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let detail = format!("{} · Ready", format_byte_size(size_bytes));
+            self.composer_attachments.push(ComposerAttachment {
+                id: uuid::Uuid::new_v4().to_string(),
+                name,
+                detail,
+                path,
+                size_bytes,
+                status: FileChipStatus::Ready,
+            });
+            added += 1;
+        }
+        if added > 0 {
+            self.toast_message = Some(if added == 1 {
+                "Attached 1 file".into()
+            } else {
+                format!("Attached {added} files")
+            });
+        }
     }
 
     pub fn remove_attachment(&mut self, id: &str) {
@@ -1048,15 +1097,23 @@ impl DesktopAppState {
                 thread_id: self.selected_thread_id.clone(),
             }
         };
-        let attachments: Vec<AttachmentRef> = self
-            .composer_attachments
-            .drain(..)
+        let drained: Vec<ComposerAttachment> = std::mem::take(&mut self.composer_attachments);
+        let context_refs: Vec<ContextRef> = drained
+            .iter()
+            .map(|a| ContextRef {
+                provider_id: "file".into(),
+                uri: a.path.display().to_string(),
+                label: a.name.clone(),
+            })
+            .collect();
+        let attachments: Vec<AttachmentRef> = drained
+            .into_iter()
             .map(|a| AttachmentRef {
                 id: a.id,
                 name: a.name,
                 mime_type: "application/octet-stream".into(),
-                path: None,
-                size_bytes: 0,
+                path: Some(a.path.display().to_string()),
+                size_bytes: a.size_bytes,
             })
             .collect();
         let _ = self.dispatch(Command::SendMessage {
@@ -1064,7 +1121,7 @@ impl DesktopAppState {
             text: trimmed.to_owned(),
             attachments,
             skill_tags: extract_skill_tags(trimmed),
-            context_refs: vec![],
+            context_refs,
         });
     }
 
@@ -1484,6 +1541,16 @@ pub fn provider_preset_defaults(kind: ProviderKind) -> ProviderPreset {
             default_model: "gpt-4.1",
             secret_key: Some("OPENAI_API_KEY"),
         },
+    }
+}
+
+fn format_byte_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{} KB", bytes.div_ceil(1024))
+    } else {
+        format!("{bytes} B")
     }
 }
 

@@ -5,7 +5,7 @@ use gpui::{
 use gpui_component::input::Input;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::text::TextView;
-use gpui_component::IconName;
+use gpui_component::{Icon, IconName};
 use nomibot_core::{
     AgentPhase, ApprovalDecision, ApprovalStatus, Command, ContentBlock, MessageRole, MessageView,
     QueueAction, StopScope, SubagentStatus, TodoStatus,
@@ -25,7 +25,7 @@ use crate::ds::primitives::{
 use crate::ds::shells::nv_top_bar;
 use crate::ds::tokens::{
     approval_status_label, phase_label, runtime_label, subagent_status_label, CrewId, NomiTokens,
-    TEXT_BODY, TEXT_META,
+    R_MD, TEXT_BODY, TEXT_META,
 };
 use crate::state::NavPage;
 use crate::NomiBotApp;
@@ -252,8 +252,9 @@ impl NomiBotApp {
             .map(|c| c.queue.clone())
             .unwrap_or_default();
 
-        let has_stream =
-            !self.state.streaming_draft.is_empty() || !self.state.streaming_thinking.is_empty();
+        let has_stream = is_busy
+            || !self.state.streaming_draft.is_empty()
+            || !self.state.streaming_thinking.is_empty();
         let has_more = self.state.chat_has_more;
 
         let body_area: AnyElement = if msg_count == 0 && !has_stream {
@@ -444,9 +445,17 @@ impl NomiBotApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = NomiTokens::for_mode(self.state.dark_mode);
+        let is_channel = self.state.active_page == NavPage::Channels;
+        let agent_phase = self
+            .state
+            .selected_agent()
+            .map(|a| a.phase)
+            .unwrap_or(AgentPhase::Idle);
+        let is_busy = !is_channel && agent_phase != AgentPhase::Idle;
         let has_more = self.state.chat_has_more;
-        let has_stream =
-            !self.state.streaming_draft.is_empty() || !self.state.streaming_thinking.is_empty();
+        let has_stream = is_busy
+            || !self.state.streaming_draft.is_empty()
+            || !self.state.streaming_thinking.is_empty();
         let offset = usize::from(has_more);
         let msg_count = self
             .state
@@ -495,10 +504,54 @@ impl NomiBotApp {
             if !self.state.streaming_thinking.is_empty() {
                 bodies.push(
                     div()
-                        .text_size(px(TEXT_META))
-                        .line_height(relative(1.45))
-                        .text_color(t.text_3)
-                        .child(self.state.streaming_thinking.clone())
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(R_MD))
+                        .bg(t.surface_2)
+                        .border_1()
+                        .border_color(t.border)
+                        .flex()
+                        .items_start()
+                        .gap(px(8.0))
+                        .child(
+                            Icon::new(IconName::LoaderCircle)
+                                .size(px(13.0))
+                                .text_color(t.accent_text),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(TEXT_META))
+                                .line_height(relative(1.45))
+                                .text_color(t.text_2)
+                                .child(self.state.streaming_thinking.clone()),
+                        )
+                        .into_any_element(),
+                );
+            } else if is_busy && self.state.streaming_draft.is_empty() {
+                bodies.push(
+                    div()
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(R_MD))
+                        .bg(t.surface_2)
+                        .border_1()
+                        .border_color(t.border)
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            Icon::new(IconName::LoaderCircle)
+                                .size(px(13.0))
+                                .text_color(t.accent_text),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(TEXT_META))
+                                .text_color(t.text_2)
+                                .child(format!("{}…", phase_label(agent_phase))),
+                        )
                         .into_any_element(),
                 );
             }

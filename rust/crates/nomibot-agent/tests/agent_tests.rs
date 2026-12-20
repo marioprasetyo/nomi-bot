@@ -322,6 +322,20 @@ fn build_cli_invocation_covers_grok_antigravity_muse_and_pi() {
     assert_eq!(
         parse_cli_stream_line(
             CliProtocol::AntigravityStreamJson,
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hi there"}}"#,
+        ),
+        Some(CliStreamEvent::TextDelta("Hi there".into()))
+    );
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::AntigravityStreamJson,
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"Hi there, friend!\n"}}"#,
+        ),
+        Some(CliStreamEvent::FallbackText("Hi there, friend!\n".into()))
+    );
+    assert_eq!(
+        parse_cli_stream_line(
+            CliProtocol::AntigravityStreamJson,
             r#"{"type":"message","role":"assistant","content":"Hello from agy","delta":true}"#,
         ),
         Some(CliStreamEvent::TextDelta("Hello from agy".into()))
