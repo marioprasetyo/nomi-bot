@@ -13,3 +13,4 @@ pub mod plugins;
 pub mod scout;
 pub mod showcase_session;
 pub mod workflows;
+pub mod workspace_hub;

@@ -54,11 +54,57 @@ pub enum NavPage {
     ShowcaseSession,
     Chats,
     Channels,
+    WorkspaceHub,
     Scout,
     Workflows,
     Plugins,
     Host,
     DesignSystem,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceHubTab {
+    Account,
+    Scout,
+    Workflows,
+    Plugins,
+    Host,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StudioProjectKind {
+    Video,
+    Presentation,
+    Code,
+}
+
+impl StudioProjectKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Video => "Video",
+            Self::Presentation => "Presentation",
+            Self::Code => "Code",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StudioFilter {
+    All,
+    Video,
+    Presentation,
+    Code,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StudioProjectSession {
+    pub id: String,
+    pub title: String,
+    pub kind: StudioProjectKind,
+    pub subtitle: String,
+    pub updated_label: String,
+    pub agent_id: String,
+    pub thread_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,9 +200,13 @@ pub struct DesktopAppState {
     pub antigravity_auth_code_saved: bool,
 
     pub active_page: NavPage,
+    pub workspace_hub_tab: WorkspaceHubTab,
     pub rail_open: bool,
     pub rail_tab: RailTab,
     pub crew_filter: CrewFilter,
+    pub studio_filter: StudioFilter,
+    pub studio_projects: Vec<StudioProjectSession>,
+    pub selected_studio_project_id: Option<String>,
     pub active_plugin_tab: PluginTab,
     pub showcase_filter: String,
     pub inspector_open: bool,
@@ -333,9 +383,41 @@ impl DesktopAppState {
             default_cli_flavor,
             antigravity_auth_code_saved,
             active_page: NavPage::ShowcaseSession,
+            workspace_hub_tab: WorkspaceHubTab::Account,
             rail_open: true,
             rail_tab: RailTab::Crew,
             crew_filter: CrewFilter::All,
+            studio_filter: StudioFilter::All,
+            studio_projects: vec![
+                StudioProjectSession {
+                    id: "studio-video-launch".into(),
+                    title: "Product Launch Reel".into(),
+                    kind: StudioProjectKind::Video,
+                    subtitle: "60s storyboard, voiceover & motion cuts".into(),
+                    updated_label: "Today".into(),
+                    agent_id: "atlas".into(),
+                    thread_id: "studio-video-launch".into(),
+                },
+                StudioProjectSession {
+                    id: "studio-deck-q3".into(),
+                    title: "Q3 Strategy Deck".into(),
+                    kind: StudioProjectKind::Presentation,
+                    subtitle: "12-slide investor & roadmap narrative".into(),
+                    updated_label: "Today".into(),
+                    agent_id: "atlas".into(),
+                    thread_id: "studio-deck-q3".into(),
+                },
+                StudioProjectSession {
+                    id: "studio-code-app".into(),
+                    title: "Workspace Web App".into(),
+                    kind: StudioProjectKind::Code,
+                    subtitle: "Full-stack app & automated test suite".into(),
+                    updated_label: "Now".into(),
+                    agent_id: "atlas".into(),
+                    thread_id: "studio-code-app".into(),
+                },
+            ],
+            selected_studio_project_id: None,
             active_plugin_tab: PluginTab::Tools,
             showcase_filter: "All".into(),
             inspector_open: false,
@@ -642,6 +724,80 @@ impl DesktopAppState {
         self.cli_subscriptions = detect_cli_subscriptions();
         self.agent_setup_completed = false;
         self.agent_setup_reopened_from_app = true;
+    }
+
+    pub fn open_workspace_hub(&mut self, tab: WorkspaceHubTab) {
+        self.workspace_hub_tab = tab;
+        self.active_page = NavPage::WorkspaceHub;
+        self.refresh_all();
+    }
+
+    pub fn filtered_studio_projects(&self) -> Vec<StudioProjectSession> {
+        let q = self.sidebar_search.trim().to_lowercase();
+        self.studio_projects
+            .iter()
+            .filter(|p| {
+                let matches_kind = match self.studio_filter {
+                    StudioFilter::All => true,
+                    StudioFilter::Video => p.kind == StudioProjectKind::Video,
+                    StudioFilter::Presentation => p.kind == StudioProjectKind::Presentation,
+                    StudioFilter::Code => p.kind == StudioProjectKind::Code,
+                };
+                let matches_q = q.is_empty()
+                    || p.title.to_lowercase().contains(&q)
+                    || p.subtitle.to_lowercase().contains(&q)
+                    || p.kind.label().to_lowercase().contains(&q);
+                matches_kind && matches_q
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn create_studio_project(&mut self, kind: StudioProjectKind, title: &str) {
+        let id = format!("studio-{}", uuid::Uuid::new_v4());
+        let clean_title = if title.trim().is_empty() {
+            match kind {
+                StudioProjectKind::Video => "Untitled Video",
+                StudioProjectKind::Presentation => "Untitled Presentation",
+                StudioProjectKind::Code => "Untitled Code Project",
+            }
+            .to_owned()
+        } else {
+            title.trim().to_owned()
+        };
+        let subtitle = match kind {
+            StudioProjectKind::Video => "Storyboard, script & video production".into(),
+            StudioProjectKind::Presentation => "Slides, narrative & visual layout".into(),
+            StudioProjectKind::Code => "Codebase, architecture & tests".into(),
+        };
+        let project = StudioProjectSession {
+            id: id.clone(),
+            title: clean_title.clone(),
+            kind,
+            subtitle,
+            updated_label: "Just now".into(),
+            agent_id: self.selected_agent_id.clone(),
+            thread_id: id.clone(),
+        };
+        self.studio_projects.insert(0, project);
+        self.open_studio_project(&id);
+        self.toast_message = Some(format!("Created {} project: {clean_title}", kind.label()));
+    }
+
+    pub fn open_studio_project(&mut self, project_id: &str) {
+        if let Some(p) = self
+            .studio_projects
+            .iter()
+            .find(|p| p.id == project_id)
+            .cloned()
+        {
+            self.selected_studio_project_id = Some(p.id);
+            self.selected_agent_id = p.agent_id;
+            self.selected_thread_id = Some(p.thread_id);
+            self.active_page = NavPage::Chats;
+            self.reset_chat_pagination();
+            self.refresh_all();
+        }
     }
 
     pub fn save_antigravity_auth_code(&mut self, raw_code: &str) -> bool {
@@ -2014,5 +2170,27 @@ mod tests {
             assert_eq!(a.agent.acp_flavor, Some(AcpFlavor::ClaudeCode));
             assert_eq!(a.agent.model_id, "claude-opus-5-5-high");
         }
+    }
+
+    #[test]
+    fn studio_projects_filter_create_and_open_session() {
+        let mut state = DesktopAppState::boot_for_test();
+        assert!(!state.studio_projects.is_empty());
+
+        state.studio_filter = StudioFilter::Video;
+        assert!(state
+            .filtered_studio_projects()
+            .iter()
+            .all(|p| p.kind == StudioProjectKind::Video));
+
+        let before = state.studio_projects.len();
+        state.create_studio_project(StudioProjectKind::Code, "Checkout API");
+        assert_eq!(state.studio_projects.len(), before + 1);
+        assert_eq!(state.active_page, NavPage::Chats);
+        assert!(state.selected_studio_project_id.is_some());
+
+        state.open_workspace_hub(WorkspaceHubTab::Plugins);
+        assert_eq!(state.active_page, NavPage::WorkspaceHub);
+        assert_eq!(state.workspace_hub_tab, WorkspaceHubTab::Plugins);
     }
 }

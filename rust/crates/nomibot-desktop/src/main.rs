@@ -465,6 +465,7 @@ impl Render for NomiBotApp {
             NavPage::Chats | NavPage::Channels => {
                 self.render_chat_stage(window, cx).into_any_element()
             }
+            NavPage::WorkspaceHub => self.render_workspace_hub(window, cx).into_any_element(),
             NavPage::Scout => self.render_scout_stage(cx).into_any_element(),
             NavPage::Workflows => self.render_workflows_stage(cx).into_any_element(),
             NavPage::Plugins => self.render_plugins_stage(cx).into_any_element(),

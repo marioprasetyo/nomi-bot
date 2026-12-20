@@ -1,16 +1,19 @@
 use gpui::{
-    div, list, prelude::*, px, relative, AnyElement, ClipboardItem, Context, FontWeight,
+    bounce, div, ease_in_out, linear_color_stop, linear_gradient, list, point, prelude::*, px,
+    relative, Animation, AnimationExt, AnyElement, BoxShadow, ClipboardItem, Context, FontWeight,
     IntoElement, SharedString, Window,
 };
 use gpui_component::input::Input;
 use gpui_component::scroll::ScrollableElement;
+use gpui_component::spinner::Spinner;
 use gpui_component::text::TextView;
-use gpui_component::{Icon, IconName};
+use gpui_component::{IconName, Sizable};
 use nomibot_core::{
     AgentPhase, ApprovalDecision, ApprovalStatus, Command, ContentBlock, MessageRole, MessageView,
     QueueAction, StopScope, SubagentStatus, TodoStatus,
 };
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::ds::blocks::{
     nv_agent_shape, nv_approval_card, nv_artifact_preview_card, nv_clarify_card,
@@ -415,6 +418,45 @@ impl NomiBotApp {
             &t,
         );
 
+        let composer_wrap = if is_busy {
+            let glow_color = t.accent_soft;
+            let aura_bg = div()
+                .absolute()
+                .inset(px(-3.0))
+                .rounded(px(18.0))
+                .bg(linear_gradient(
+                    115.0,
+                    linear_color_stop(t.aura_1, 0.0),
+                    linear_color_stop(t.accent_soft, 1.0),
+                ))
+                .shadow(vec![BoxShadow {
+                    color: glow_color,
+                    offset: point(px(0.0), px(0.0)),
+                    blur_radius: px(26.0),
+                    spread_radius: px(3.0),
+                }])
+                .with_animation(
+                    "chat-composer-aura",
+                    Animation::new(Duration::from_millis(1800))
+                        .repeat()
+                        .with_easing(bounce(ease_in_out)),
+                    |el, delta| el.opacity(0.28 + delta * 0.72),
+                );
+            div()
+                .relative()
+                .w_full()
+                .max_w(px(760.0))
+                .child(aura_bg)
+                .child(div().relative().w_full().child(composer))
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .max_w(px(760.0))
+                .child(composer)
+                .into_any_element()
+        };
+
         div()
             .flex_1()
             .min_w_0()
@@ -424,6 +466,26 @@ impl NomiBotApp {
             .flex()
             .flex_col()
             .child(nv_top_bar(header_leading, header_trailing, true, &t))
+            .when(is_busy, |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .h(px(3.0))
+                        .flex_shrink_0()
+                        .bg(linear_gradient(
+                            90.0,
+                            linear_color_stop(t.aura_1, 0.0),
+                            linear_color_stop(t.accent, 1.0),
+                        ))
+                        .with_animation(
+                            "chat-working-aura-bar",
+                            Animation::new(Duration::from_millis(1500))
+                                .repeat()
+                                .with_easing(bounce(ease_in_out)),
+                            |el, delta| el.opacity(0.28 + delta * 0.72),
+                        ),
+                )
+            })
             .child(body_area)
             .child(
                 div()
@@ -434,7 +496,7 @@ impl NomiBotApp {
                     .px(px(20.0))
                     .pt(px(8.0))
                     .pb(px(14.0))
-                    .child(div().w_full().max_w(px(760.0)).child(composer)),
+                    .child(composer_wrap),
             )
     }
 
@@ -513,11 +575,7 @@ impl NomiBotApp {
                         .flex()
                         .items_start()
                         .gap(px(8.0))
-                        .child(
-                            Icon::new(IconName::LoaderCircle)
-                                .size(px(13.0))
-                                .text_color(t.accent_text),
-                        )
+                        .child(Spinner::new().small().color(t.accent_text))
                         .child(
                             div()
                                 .flex_1()
@@ -541,11 +599,7 @@ impl NomiBotApp {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(
-                            Icon::new(IconName::LoaderCircle)
-                                .size(px(13.0))
-                                .text_color(t.accent_text),
-                        )
+                        .child(Spinner::new().small().color(t.accent_text))
                         .child(
                             div()
                                 .text_size(px(TEXT_META))
